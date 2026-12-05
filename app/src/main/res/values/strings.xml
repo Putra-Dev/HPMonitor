@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HP Monitor</string>
+    <string name="acc_desc">Hanya dipakai untuk menekan tombol Force stop pada aplikasi yang kamu pilih. Tidak membaca atau mengirim data apa pun.</string>
+</resources>
