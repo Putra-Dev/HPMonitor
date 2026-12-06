@@ -1,8 +1,8 @@
 # HP Monitor (tanpa root)
 
-Dashboard real-time (RAM, CPU, penyimpanan, baterai, suhu, jaringan), pembersih cache,
-dan pengendali aplikasi latar belakang dengan whitelist. Kotlin murni, tanpa library
-native, jadi jalan di Redmi 9C 32-bit (armeabi-v7a).
+Pantau RAM, CPU, penyimpanan, baterai, suhu, dan jaringan secara real-time; bersihkan cache
+dengan satu tap; dan batasi aplikasi di latar belakang dengan whitelist. Kotlin murni tanpa
+library native, jadi jalan di Redmi 9C 32-bit (armeabi-v7a).
 
 ## Build lewat GitHub Actions
 1. Buat repo GitHub kosong, lalu dari folder proyek ini:
@@ -14,21 +14,35 @@ native, jadi jalan di Redmi 9C 32-bit (armeabi-v7a).
    git remote add origin https://github.com/USERNAME/REPO.git
    git push -u origin main
    ```
-2. Buka tab **Actions** > workflow **Build APK** (jalan otomatis saat push, atau klik *Run workflow*).
-3. Setelah hijau, buka run-nya, unduh artifact **HPMonitor-apk**, ekstrak, instal `app-debug.apk`.
+2. Buka tab **Actions** > **Build APK** (jalan otomatis saat push, atau klik *Run workflow*).
+3. Setelah hijau, unduh artifact **HPMonitor-apk**, ekstrak, instal `app-debug.apk`.
 
 Jika build gagal, salin log langkah "Build debug APK" yang merah.
 
-## Izin yang perlu diberikan di HP
-- **Penyimpanan**: saat menekan Scan/Bersihkan.
-- **Usage Access** (tombol "Izin Usage" di tab Bersih): untuk melihat cache internal per aplikasi.
-- **Aksesibilitas > HP Monitor**: hanya untuk tombol Force stop.
-- **MIUI**: Keamanan > Izin > Mulai otomatis (Autostart) untuk HP Monitor; Info Aplikasi HP Monitor > Hemat baterai > Tanpa batasan; Izin lainnya > "Tampilkan jendela pop-up saat berjalan di latar belakang" = Izinkan (wajib agar Force stop bisa berpindah halaman).
+## Persiapan di HP (sekali saja)
+Tab **Bersihkan** menampilkan daftar persiapan dan hilang sendiri setelah semuanya aktif:
+- Akses penyimpanan.
+- Usage Access (untuk membaca ukuran cache per aplikasi).
+- Aksesibilitas > HP Monitor (untuk menghapus cache aplikasi lain dan Force stop).
+- MIUI: izin "Tampilkan jendela pop-up saat berjalan di latar belakang" (tombol *Izin MIUI*),
+  Autostart, dan Hemat baterai > Tanpa batasan.
 
-## Tiga lapis kontrol latar belakang
-1. **Sweep** (`killBackgroundProcesses`): lunak. Dijalankan otomatis saat layar mati dan tiap 10 menit. Aplikasi bisa hidup lagi lewat alarm/push.
-2. **Force stop** (Aksesibilitas): keras. Aplikasi baru bisa jalan lagi setelah kamu membukanya. Layar harus menyala.
-3. **ADB appops** (tombol "Salin ADB"): permanen sampai dibatalkan, perlu PC sekali.
-   Batalkan: `adb shell cmd appops set PAKET RUN_ANY_IN_BACKGROUND allow` (dan `RUN_IN_BACKGROUND allow`).
+Setelah memperbarui APK dari versi lama, aktifkan ulang layanan Aksesibilitas (namanya berubah).
+
+## Satu tap "Bersihkan sekarang"
+1. Hapus cache eksternal semua aplikasi (`Android/data/*/cache`), thumbnail galeri, dan cache app ini.
+2. Minta sistem membebaskan cache yang boleh dibuang (`StorageManager.allocateBytes`).
+3. Hapus cache internal aplikasi (>= 2 MB, maksimal 30 terbesar) lewat Aksesibilitas, dengan layar
+   progres dan tombol Batal. Android 10 tidak mengizinkan cara lain tanpa root.
+
+Aksesibilitas hanya menekan tombol Hapus cache / Force stop. Tidak pernah menekan Hapus data.
+
+## Kontrol latar belakang
+- **Sweep** (`killBackgroundProcesses`): lunak, otomatis saat layar mati dan tiap 10 menit.
+- **Force stop** (Aksesibilitas): keras, aplikasi baru jalan lagi setelah kamu membukanya.
+  Mesin memakai polling 200 ms, batas waktu per aplikasi, dan berhenti sendiri jika gagal 3 kali berturut-turut.
+- **ADB** (tombol *Salin ADB*): batasan permanen lewat PC.
+  Batalkan: `adb shell cmd appops set PAKET RUN_ANY_IN_BACKGROUND allow` (dan `RUN_IN_BACKGROUND allow`).
 
 Aplikasi sistem inti, launcher, keyboard, dialer, dan layanan push (gms, MIUI, Xiaomi) tidak pernah disentuh.
+Jika label tombol di ROM-mu berbeda, tambahkan ke daftar di `AutoService.kt` (bagian companion object).

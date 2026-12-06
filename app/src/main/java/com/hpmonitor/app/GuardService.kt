@@ -84,7 +84,7 @@ class GuardService : Service() {
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Penjaga latar belakang aktif")
             .setContentText(text)
             .setContentIntent(open)

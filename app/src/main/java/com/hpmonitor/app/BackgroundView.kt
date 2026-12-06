@@ -6,105 +6,210 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import android.content.res.ColorStateList
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.Toast
 
-class BackgroundView(private val act: Activity) : LinearLayout(act) {
+class BackgroundView(private val act: Activity) : ScrollView(act), Page {
 
-    private val apps = Guard.launchable(act).filter { it.pkg != act.packageName }
-    private val lv = ListView(act)
+    private class Item(val app: AppItem, val row: AppRow, val cb: CheckBox)
+
+    private val apps = Guard.candidates(act)
+    private val checked = HashSet<String>(Prefs.whitelist(act))
+    private val items = ArrayList<Item>()
+    private val tvCount = Ui.text(act, "", 12f, Ui.MUTED)
+    private val listBox = LinearLayout(act)
 
     init {
-        orientation = VERTICAL
+        val root = LinearLayout(act)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(Ui.dp(act, 6), Ui.dp(act, 4), Ui.dp(act, 6), Ui.dp(act, 24))
 
-        val info = Ui.text(
-            act,
-            "Centang = BOLEH jalan di latar belakang (whitelist). Aplikasi yang tidak dicentang akan dihentikan oleh penjaga. Centang WhatsApp/pesan penting dulu agar notifikasi tidak terlambat.",
-            12f
+        // --- Penjaga otomatis ---
+        val guard = Ui.card(act)
+        guard.addView(Ui.text(act, "Penjaga otomatis", 16f, Ui.TEXT, true))
+        guard.addView(
+            Ui.text(
+                act,
+                "Menghentikan aplikasi yang tidak ada di daftar izin saat layar mati, dan berulang tiap 10 menit.",
+                12f, Ui.MUTED
+            )
         )
-        info.setPadding(Ui.dp(act, 12), Ui.dp(act, 8), Ui.dp(act, 12), Ui.dp(act, 4))
-        addView(info)
-
+        guard.addView(Ui.space(act, 8))
         val swGuard = Switch(act)
-        swGuard.text = "Penjaga aktif (sweep saat layar mati)"
-        swGuard.setTextColor(Color.WHITE)
+        swGuard.text = "Aktifkan penjaga"
+        swGuard.setTextColor(Ui.TEXT)
         swGuard.isChecked = Prefs.guardOn(act)
         swGuard.setOnCheckedChangeListener { _, on ->
             Prefs.setGuardOn(act, on)
             if (on) GuardService.start(act) else GuardService.stop(act)
         }
-        swGuard.setPadding(Ui.dp(act, 12), Ui.dp(act, 4), Ui.dp(act, 12), Ui.dp(act, 4))
-        addView(swGuard)
-
+        guard.addView(swGuard)
+        guard.addView(Ui.space(act, 8))
         val swOn = Switch(act)
-        swOn.text = "Sweep juga saat layar menyala (tiap 10 menit)"
-        swOn.setTextColor(Color.WHITE)
+        swOn.text = "Juga saat layar menyala"
+        swOn.setTextColor(Ui.TEXT)
         swOn.isChecked = Prefs.sweepWhileOn(act)
         swOn.setOnCheckedChangeListener { _, on -> Prefs.setSweepWhileOn(act, on) }
-        swOn.setPadding(Ui.dp(act, 12), Ui.dp(act, 4), Ui.dp(act, 12), Ui.dp(act, 4))
-        addView(swOn)
+        guard.addView(swOn)
+        root.addView(guard)
 
-        addView(
-            Ui.row(
+        // --- Hentikan sekarang ---
+        val now = Ui.card(act)
+        now.addView(Ui.text(act, "Hentikan sekarang", 16f, Ui.TEXT, true))
+        now.addView(
+            Ui.text(
                 act,
-                Ui.button(act, "Sweep") { sweepNow() },
-                Ui.button(act, "Force stop") { forceStop() },
-                Ui.button(act, "Salin ADB") { copyAdb() }
+                "Tutup semua aplikasi di luar daftar izin. Dengan Aksesibilitas aktif, aplikasi di-force-stop sampai kamu membukanya lagi.",
+                12f, Ui.MUTED
             )
         )
-
-        val labels = apps.map { it.label }
-        lv.choiceMode = ListView.CHOICE_MODE_MULTIPLE
-        lv.adapter = ArrayAdapter(act, android.R.layout.simple_list_item_multiple_choice, labels)
-        val wl = Prefs.whitelist(act)
-        for (i in apps.indices) lv.setItemChecked(i, apps[i].pkg in wl)
-        lv.setOnItemClickListener { _, _, _, _ -> saveWhitelist() }
-        addView(lv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-    }
-
-    private fun saveWhitelist() {
-        val checked = lv.checkedItemPositions
-        val set = HashSet<String>()
-        for (i in apps.indices) if (checked.get(i)) set.add(apps[i].pkg)
-        Prefs.setWhitelist(act, set)
-    }
-
-    private fun sweepNow() {
-        val n = Guard.sweep(act)
-        Toast.makeText(act, "Perintah hentikan dikirim ke $n aplikasi", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun forceStop() {
-        if (!ForceStopService.isEnabled(act) || ForceStopService.instance == null) {
-            Toast.makeText(
+        now.addView(Ui.space(act, 12))
+        now.addView(
+            Ui.primaryButton(act, "Hentikan sekarang") { stopNow() },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        now.addView(Ui.space(act, 10))
+        now.addView(
+            Ui.row(
                 act,
-                "Aktifkan layanan HP Monitor di Aksesibilitas, lalu kembali ke sini",
-                Toast.LENGTH_LONG
-            ).show()
-            act.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            return
+                Ui.ghostButton(act, "Aksesibilitas") {
+                    act.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                },
+                Ui.ghostButton(act, "Izin MIUI") { Guard.openPermissionPage(act) },
+                Ui.ghostButton(act, "Salin ADB") { copyAdb() }
+            )
+        )
+        now.addView(Ui.space(act, 6))
+        now.addView(
+            Ui.text(
+                act,
+                "ADB: kunci permanen lewat PC (batasi aktivitas latar belakang). Izin MIUI: aktifkan pop-up latar belakang.",
+                11f, Ui.MUTED
+            )
+        )
+        root.addView(now)
+
+        // --- Daftar izin ---
+        root.addView(Ui.section(act, "DIIZINKAN BERJALAN DI LATAR BELAKANG"))
+        tvCount.setPadding(Ui.dp(act, 12), 0, Ui.dp(act, 12), Ui.dp(act, 8))
+        root.addView(tvCount)
+
+        val et = EditText(act)
+        et.hint = "Cari aplikasi"
+        et.setHintTextColor(Ui.MUTED)
+        et.setTextColor(Ui.TEXT)
+        et.textSize = 14f
+        et.isSingleLine = true
+        et.background = Ui.rounded(act, Ui.CARD, 12)
+        et.setPadding(Ui.dp(act, 16), Ui.dp(act, 12), Ui.dp(act, 16), Ui.dp(act, 12))
+        val etLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        etLp.setMargins(Ui.dp(act, 6), 0, Ui.dp(act, 6), Ui.dp(act, 6))
+        et.layoutParams = etLp
+        et.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                filter(s?.toString() ?: "")
+            }
+        })
+        root.addView(et)
+
+        listBox.orientation = LinearLayout.VERTICAL
+        val icons = ArrayList<Pair<String, ImageView>>()
+        for (a in apps) {
+            val cb = CheckBox(act)
+            cb.isClickable = false
+            cb.isFocusable = false
+            cb.buttonTintList = ColorStateList.valueOf(Ui.ACCENT)
+            cb.isChecked = a.pkg in checked
+            val row = AppRow(act, cb)
+            row.title.text = a.label
+            row.sub.text = a.pkg
+            row.setOnClickListener { toggle(a.pkg, cb) }
+            listBox.addView(row)
+            items.add(Item(a, row, cb))
+            icons.add(Pair(a.pkg, row.icon))
         }
-        val t = Guard.targets(act, skipStopped = true)
-        if (t.isEmpty()) {
-            Toast.makeText(act, "Semua target sudah berhenti", Toast.LENGTH_SHORT).show()
-            return
+        root.addView(listBox)
+        Ui.loadIcons(act, icons)
+        updateCount()
+
+        addView(root)
+    }
+
+    override fun onShow() {
+        // tidak ada yang perlu disegarkan; daftar dimuat saat dibuat
+    }
+
+    private fun toggle(pkg: String, cb: CheckBox) {
+        if (pkg in checked) checked.remove(pkg) else checked.add(pkg)
+        cb.isChecked = pkg in checked
+        Prefs.setWhitelist(act, checked)
+        updateCount()
+    }
+
+    private fun updateCount() {
+        tvCount.text = "${checked.size} dari ${apps.size} aplikasi diizinkan. Yang tidak dicentang akan dihentikan."
+    }
+
+    private fun filter(q: String) {
+        for (item in items) {
+            val show = q.isEmpty() ||
+                item.app.label.contains(q, ignoreCase = true) ||
+                item.app.pkg.contains(q, ignoreCase = true)
+            item.row.visibility = if (show) View.VISIBLE else View.GONE
         }
-        AlertDialog.Builder(act)
-            .setMessage("Force stop ${t.size} aplikasi? Layar akan berpindah-pindah sekitar ${t.size * 2} detik. Jangan sentuh layar sampai selesai.")
-            .setPositiveButton("Mulai") { _, _ -> ForceStopService.instance?.begin(t) }
-            .setNegativeButton("Batal", null)
-            .show()
+    }
+
+    private fun toast(s: String) {
+        Toast.makeText(act, s, Toast.LENGTH_LONG).show()
+    }
+
+    private fun stopNow() {
+        fun go() {
+            val n = Guard.sweep(act)
+            val svc = AutoService.instance
+            if (AutoService.isEnabled(act) && svc != null) {
+                val t = Guard.targets(act, true)
+                if (t.isEmpty()) {
+                    toast("Semua aplikasi target sudah berhenti.")
+                } else {
+                    svc.run(AutoService.Mode.STOP, t)
+                }
+            } else {
+                toast("Mode lunak dijalankan untuk $n aplikasi. Aktifkan Aksesibilitas untuk force stop penuh.")
+            }
+        }
+
+        if (checked.isEmpty()) {
+            AlertDialog.Builder(act)
+                .setMessage("Daftar izin masih kosong, jadi SEMUA aplikasi (termasuk WhatsApp) akan dihentikan. Lanjutkan?")
+                .setPositiveButton("Lanjutkan") { _, _ -> go() }
+                .setNegativeButton("Batal", null)
+                .show()
+        } else {
+            go()
+        }
     }
 
     private fun copyAdb() {
         val cm = act.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("adb", Guard.adbScript(act)))
-        Toast.makeText(act, "Perintah ADB disalin. Tempel di PC (USB debugging).", Toast.LENGTH_LONG).show()
+        toast("Perintah ADB disalin. Tempel di terminal PC (USB debugging aktif).")
     }
 }

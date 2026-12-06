@@ -2,175 +2,237 @@ package com.hpmonitor.app
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
-import android.app.AppOpsManager
-import android.app.usage.StorageStatsManager
-import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.os.Environment
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.Process
-import android.os.UserHandle
-import android.os.storage.StorageManager
 import android.provider.Settings
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.Toast
-import java.io.File
 
-class CleanerView(private val act: Activity) : LinearLayout(act) {
-
-    private class Row(val pkg: String, val label: String, val cache: Long)
+class CleanerView(private val act: Activity) : ScrollView(act), Page {
 
     private val ui = Handler(Looper.getMainLooper())
-    private val tvInfo = Ui.text(act, "Tekan Scan untuk menghitung sampah.", 14f)
-    private val list = ListView(act)
-    private var rows: List<Row> = emptyList()
+    private var busy = false
+
+    private val tvBig = Ui.text(act, "-", 30f, Ui.TEXT, true)
+    private val tvSub = Ui.text(act, "Memindai...", 13f, Ui.MUTED)
+    private val tvStatus = Ui.text(act, "", 13f, Ui.ACCENT)
+    private val bar = Ui.bar(act)
+    private val btn: Button = Ui.primaryButton(act, "Bersihkan sekarang") { cleanAll() }
+    private val setupCard = Ui.card(act)
+    private val listBox = LinearLayout(act)
 
     init {
-        orientation = VERTICAL
-        val card = Ui.card(act)
-        card.addView(Ui.text(act, "Pembersih cache", 16f, true))
-        card.addView(tvInfo)
-        addView(card)
+        val root = LinearLayout(act)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(Ui.dp(act, 6), Ui.dp(act, 4), Ui.dp(act, 6), Ui.dp(act, 24))
 
-        addView(
-            Ui.row(
-                act,
-                Ui.button(act, "Scan") { scan() },
-                Ui.button(act, "Bersihkan") { confirmClean() },
-                Ui.button(act, "Izin Usage") {
-                    act.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-                }
+        val hero = Ui.card(act)
+        hero.addView(Ui.text(act, "Cache yang bisa dibersihkan", 12f, Ui.MUTED, true))
+        hero.addView(tvBig)
+        hero.addView(tvSub)
+        hero.addView(Ui.space(act, 14))
+        hero.addView(
+            btn,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
+        hero.addView(Ui.space(act, 10))
+        hero.addView(tvStatus)
+        bar.visibility = View.GONE
+        hero.addView(bar)
+        root.addView(hero)
 
-        addView(
-            Ui.text(act, "Ketuk aplikasi untuk membuka Info Aplikasi > Penyimpanan > Hapus cache:", 12f)
-        )
-        addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        list.setOnItemClickListener { _, _, pos, _ ->
-            if (pos in rows.indices) openDetails(rows[pos].pkg)
-        }
+        root.addView(setupCard)
+        root.addView(Ui.section(act, "Aplikasi dengan cache terbesar"))
+        listBox.orientation = LinearLayout.VERTICAL
+        root.addView(listBox)
+        addView(root)
     }
 
-    private fun openDetails(pkg: String) {
-        act.startActivity(
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", pkg, null))
-        )
+    override fun onShow() {
+        buildSetup()
+        if (!busy) scan()
     }
 
-    private fun ensureStorage(): Boolean {
-        if (act.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
-            PackageManager.PERMISSION_GRANTED
-        ) return true
+    // ---------- persiapan sekali saja ----------
+
+    private fun requestStorage() {
         act.requestPermissions(
             arrayOf(
                 Manifest.permission.READ_EXTERNAL_STORAGE,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
             ), 10
         )
-        Toast.makeText(act, "Izinkan akses penyimpanan, lalu ulangi", Toast.LENGTH_LONG).show()
-        return false
     }
 
-    private fun hasUsageAccess(): Boolean {
-        val ops = act.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-        val mode = ops.checkOpNoThrow(
-            AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), act.packageName
+    private fun setupRow(label: String, ok: Boolean, actionLabel: String, action: () -> Unit): View {
+        val r = LinearLayout(act)
+        r.orientation = LinearLayout.HORIZONTAL
+        r.gravity = Gravity.CENTER_VERTICAL
+        r.setPadding(0, Ui.dp(act, 4), 0, Ui.dp(act, 4))
+        val dot = Ui.text(act, if (ok) "✓" else "○", 16f, if (ok) Ui.GOOD else Ui.WARN, true)
+        dot.setPadding(0, 0, Ui.dp(act, 10), 0)
+        r.addView(dot)
+        r.addView(
+            Ui.text(act, label, 14f),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        return mode == AppOpsManager.MODE_ALLOWED
+        if (!ok) r.addView(Ui.ghostButton(act, actionLabel, action))
+        return r
     }
 
-    /** Cache eksternal semua aplikasi: /sdcard/Android/data/<pkg>/cache (bisa diakses di Android 10 mode legacy). */
-    private fun externalCacheDirs(): List<File> {
-        val base = File(Environment.getExternalStorageDirectory(), "Android/data")
-        return (base.listFiles() ?: emptyArray<File>())
-            .map { File(it, "cache") }
-            .filter { it.isDirectory }
-    }
-
-    private fun thumbDirs(): List<File> =
-        listOf(File(Environment.getExternalStorageDirectory(), "DCIM/.thumbnails")).filter { it.isDirectory }
-
-    private fun ownCacheDirs(): List<File> = listOfNotNull(act.cacheDir, act.externalCacheDir)
-
-    private fun dirSize(f: File): Long =
-        if (!f.exists()) 0L else f.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-
-    private fun loadAppCaches(): List<Row> {
-        val ssm = act.getSystemService(Context.STORAGE_STATS_SERVICE) as StorageStatsManager
-        val pm = act.packageManager
-        val out = ArrayList<Row>()
-        for (a in Guard.launchable(act)) {
-            try {
-                val uid = pm.getApplicationInfo(a.pkg, 0).uid
-                val st = ssm.queryStatsForPackage(
-                    StorageManager.UUID_DEFAULT, a.pkg, UserHandle.getUserHandleForUid(uid)
-                )
-                out.add(Row(a.pkg, a.label, st.cacheBytes))
-            } catch (e: Exception) {
-            }
+    private fun buildSetup() {
+        setupCard.removeAllViews()
+        val sOk = CacheTools.hasStorage(act)
+        val uOk = CacheTools.hasUsage(act)
+        val aOk = AutoService.isEnabled(act)
+        if (sOk && uOk && aOk) {
+            setupCard.visibility = View.GONE
+            return
         }
-        return out.sortedByDescending { it.cache }
+        setupCard.visibility = View.VISIBLE
+        setupCard.addView(Ui.text(act, "Persiapan (sekali saja)", 15f, Ui.TEXT, true))
+        setupCard.addView(
+            Ui.text(act, "Agar satu tap bisa membersihkan semuanya, aktifkan:", 12f, Ui.MUTED)
+        )
+        setupCard.addView(Ui.space(act, 6))
+        setupCard.addView(setupRow("Akses penyimpanan", sOk, "Izinkan") { requestStorage() })
+        setupCard.addView(
+            setupRow("Usage Access (baca ukuran cache)", uOk, "Buka") {
+                act.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            }
+        )
+        setupCard.addView(
+            setupRow("Aksesibilitas HP Monitor (hapus cache app lain)", aOk, "Buka") {
+                act.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        )
+        if (Build.MANUFACTURER.equals("xiaomi", ignoreCase = true)) {
+            setupCard.addView(
+                setupRow("Izin pop-up latar belakang MIUI (wajib)", false, "Buka") {
+                    Guard.openPermissionPage(act)
+                }
+            )
+        }
     }
+
+    // ---------- pemindaian ----------
 
     private fun scan() {
-        if (!ensureStorage()) return
-        tvInfo.text = "Memindai..."
         Thread {
-            val ext = externalCacheDirs().sumOf { dirSize(it) }
-            val thumbs = thumbDirs().sumOf { dirSize(it) }
-            val own = ownCacheDirs().sumOf { dirSize(it) }
-            val usage = hasUsageAccess()
-            val r = if (usage) loadAppCaches() else emptyList()
-            val internal = r.sumOf { it.cache }
-            ui.post {
-                rows = r
-                var msg = "Cache eksternal semua app: ${Fmt.bytes(ext)}\n" +
-                    "Thumbnail galeri: ${Fmt.bytes(thumbs)}\n" +
-                    "Cache app ini: ${Fmt.bytes(own)}\n"
-                msg += if (usage) {
-                    "Cache internal semua app: ${Fmt.bytes(internal)} (hapus lewat daftar di bawah)"
-                } else {
-                    "Cache internal per app: beri izin Usage Access dulu"
-                }
-                tvInfo.text = msg
-                list.adapter = ArrayAdapter(
-                    act, android.R.layout.simple_list_item_1,
-                    r.map { "${it.label}  —  ${Fmt.bytes(it.cache)}" }
-                )
+            val ext = if (CacheTools.hasStorage(act)) {
+                (CacheTools.externalDirs() + CacheTools.thumbDirs()).sumOf { CacheTools.size(it) }
+            } else {
+                0L
             }
+            val usage = CacheTools.hasUsage(act)
+            val rows = if (usage) CacheTools.appCaches(act) else emptyList<CacheTools.Row>()
+            ui.post { render(ext, rows, usage) }
         }.start()
     }
 
-    private fun confirmClean() {
-        if (!ensureStorage()) return
-        AlertDialog.Builder(act)
-            .setMessage("Hapus cache eksternal semua aplikasi, thumbnail galeri, dan cache app ini? Data pribadi tidak disentuh.")
-            .setPositiveButton("Hapus") { _, _ -> clean() }
-            .setNegativeButton("Batal", null)
-            .show()
+    private fun render(ext: Long, rows: List<CacheTools.Row>, usage: Boolean) {
+        val internal = rows.sumOf { it.cache }
+        tvBig.text = Fmt.bytes(ext + internal)
+        tvSub.text = "Eksternal ${Fmt.bytes(ext)}  •  Internal " +
+            (if (usage) Fmt.bytes(internal) else "butuh Usage Access")
+
+        listBox.removeAllViews()
+        val icons = ArrayList<Pair<String, ImageView>>()
+        for (r in rows.filter { it.cache > 0 }.take(15)) {
+            val size = Ui.text(act, Fmt.bytes(r.cache), 13f, Ui.ACCENT, true)
+            val row = AppRow(act, size)
+            row.title.text = r.label
+            row.sub.text = r.pkg
+            row.setOnClickListener { Guard.openDetails(act, r.pkg) }
+            listBox.addView(row)
+            icons.add(Pair(r.pkg, row.icon))
+        }
+        Ui.loadIcons(act, icons)
     }
 
-    private fun clean() {
-        tvInfo.text = "Membersihkan..."
+    // ---------- satu tap ----------
+
+    private fun cleanAll() {
+        if (busy) return
+        if (!CacheTools.hasStorage(act)) {
+            requestStorage()
+            Toast.makeText(act, "Izinkan akses penyimpanan, lalu tap lagi", Toast.LENGTH_LONG).show()
+            return
+        }
+        busy = true
+        btn.isEnabled = false
+        btn.text = "Membersihkan..."
+        tvStatus.text = "Menghapus cache eksternal..."
         Thread {
-            var freed = 0L
-            val targets = externalCacheDirs() + thumbDirs() + ownCacheDirs()
-            for (d in targets) {
-                freed += dirSize(d)
-                d.listFiles()?.forEach { it.deleteRecursively() }
-            }
-            ui.post {
-                tvInfo.text = "Selesai. Terbebas sekitar ${Fmt.bytes(freed)}."
-                Toast.makeText(act, "Terbebas ${Fmt.bytes(freed)}", Toast.LENGTH_SHORT).show()
-            }
+            val freed = CacheTools.deleteContents(
+                CacheTools.externalDirs() + CacheTools.thumbDirs() + CacheTools.ownDirs(act)
+            )
+            CacheTools.systemTrim(act)
+            val usage = CacheTools.hasUsage(act)
+            val rows = if (usage) CacheTools.appCaches(act) else emptyList<CacheTools.Row>()
+            val before = rows.sumOf { it.cache }
+            val targets = rows
+                .filter { it.cache >= CacheTools.MIN_BYTES && Guard.cacheSafe(act, it.pkg) }
+                .take(30)
+            ui.post { phase2(freed, before, targets, usage) }
         }.start()
+    }
+
+    private fun phase2(
+        freedExt: Long,
+        before: Long,
+        targets: List<CacheTools.Row>,
+        usage: Boolean
+    ) {
+        val extMsg = "Terbebas ±${Fmt.bytes(freedExt)} dari cache eksternal."
+        if (targets.isEmpty()) {
+            finishRun(
+                if (usage) "$extMsg Tidak ada cache aplikasi yang besar."
+                else "$extMsg Beri Usage Access agar cache aplikasi ikut dibersihkan."
+            )
+            return
+        }
+        val svc = AutoService.instance
+        if (!AutoService.isEnabled(act) || svc == null) {
+            finishRun("$extMsg Cache internal ${Fmt.bytes(before)} butuh layanan Aksesibilitas (lihat Persiapan).")
+            return
+        }
+        tvStatus.text = "Membersihkan cache aplikasi..."
+        bar.progress = 0
+        bar.visibility = View.VISIBLE
+        AutoService.onProgress = { d, t, name ->
+            tvStatus.text = "Membersihkan cache ($d/$t) $name"
+            bar.progress = if (t > 0) d * 100 / t else 0
+        }
+        AutoService.onFinish = { _, _ ->
+            Thread {
+                val after = CacheTools.appCaches(act).sumOf { it.cache }
+                val freedInt = if (before > after) before - after else 0L
+                ui.post { finishRun("Selesai. Terbebas ±${Fmt.bytes(freedExt + freedInt)}.") }
+            }.start()
+        }
+        svc.run(AutoService.Mode.CACHE, targets.map { it.pkg })
+    }
+
+    private fun finishRun(msg: String) {
+        busy = false
+        btn.isEnabled = true
+        btn.text = "Bersihkan sekarang"
+        bar.visibility = View.GONE
+        tvStatus.text = msg
+        AutoService.onProgress = null
+        AutoService.onFinish = null
+        buildSetup()
+        scan()
     }
 }

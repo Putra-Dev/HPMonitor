@@ -1,17 +1,19 @@
 package com.hpmonitor.app
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.provider.Settings
 import android.telecom.TelecomManager
 
 data class AppItem(val pkg: String, val label: String)
 
 object Guard {
-    /** Paket yang tidak pernah disentuh (komponen inti sistem / MIUI / push). */
+    /** Paket inti yang tidak pernah dihentikan (sistem, MIUI, layanan push). */
     private val PROTECTED_PREFIX = listOf(
         "android",
         "com.android.",
@@ -22,12 +24,16 @@ object Guard {
         "com.mediatek"
     )
 
+    /** Paket yang tidak ikut dihapus cache-nya lewat Aksesibilitas. */
+    private val CACHE_SKIP = setOf("android", "com.android.settings", "com.miui.securitycenter")
+
     /** Semua aplikasi yang punya ikon launcher (kecuali aplikasi ini). */
     fun launchable(c: Context): List<AppItem> {
         val pm = c.packageManager
         val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return pm.queryIntentActivities(i, 0)
             .map { AppItem(it.activityInfo.packageName, it.loadLabel(pm).toString()) }
+            .filter { it.pkg != c.packageName }
             .distinctBy { it.pkg }
             .sortedBy { it.label.lowercase() }
     }
@@ -54,24 +60,40 @@ object Guard {
         return s
     }
 
+    private fun isUserApp(pm: PackageManager, p: String): Boolean = try {
+        val f = pm.getApplicationInfo(p, 0).flags
+        (f and ApplicationInfo.FLAG_SYSTEM) == 0 || (f and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+    } catch (e: Exception) {
+        false
+    }
+
     private fun isStopped(pm: PackageManager, p: String): Boolean = try {
         (pm.getApplicationInfo(p, 0).flags and ApplicationInfo.FLAG_STOPPED) != 0
     } catch (e: Exception) {
         false
     }
 
-    /** Aplikasi yang akan dihentikan = launchable - whitelist - protected. */
-    fun targets(c: Context, skipStopped: Boolean = false): List<String> {
-        val allow = Prefs.whitelist(c)
-        val prot = protectedPackages(c)
+    /** Aplikasi yang boleh diatur penjaga: aplikasi pengguna (atau sistem yang sudah diperbarui), bukan inti sistem. */
+    fun candidates(c: Context): List<AppItem> {
         val pm = c.packageManager
-        return launchable(c).map { it.pkg }.filter { p ->
-            p !in allow &&
-                p !in prot &&
-                PROTECTED_PREFIX.none { p.startsWith(it) } &&
-                !(skipStopped && isStopped(pm, p))
+        val prot = protectedPackages(c)
+        return launchable(c).filter { a ->
+            a.pkg !in prot &&
+                PROTECTED_PREFIX.none { a.pkg.startsWith(it) } &&
+                isUserApp(pm, a.pkg)
         }
     }
+
+    /** Aplikasi yang akan dihentikan = kandidat - whitelist (opsional tanpa yang sudah berhenti). */
+    fun targets(c: Context, skipStopped: Boolean = false): List<String> {
+        val allow = Prefs.whitelist(c)
+        val pm = c.packageManager
+        return candidates(c).map { it.pkg }.filter { p ->
+            p !in allow && !(skipStopped && isStopped(pm, p))
+        }
+    }
+
+    fun cacheSafe(c: Context, p: String): Boolean = p != c.packageName && p !in CACHE_SKIP
 
     /** Lapis 1 (lunak): minta sistem mematikan proses latar belakang tiap target. */
     fun sweep(c: Context): Int {
@@ -89,5 +111,26 @@ object Guard {
             sb.append("adb shell cmd appops set $p RUN_IN_BACKGROUND ignore\n")
         }
         return sb.toString()
+    }
+
+    fun openDetails(act: Activity, pkg: String) {
+        try {
+            act.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", pkg, null))
+            )
+        } catch (e: Exception) {
+        }
+    }
+
+    /** Halaman izin MIUI (pop-up latar belakang, autostart); jatuh ke Info Aplikasi jika tidak ada. */
+    fun openPermissionPage(act: Activity) {
+        try {
+            val i = Intent("miui.intent.action.APP_PERM_EDITOR")
+            i.setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
+            i.putExtra("extra_pkgname", act.packageName)
+            act.startActivity(i)
+        } catch (e: Exception) {
+            openDetails(act, act.packageName)
+        }
     }
 }
