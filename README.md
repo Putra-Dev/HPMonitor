@@ -73,3 +73,17 @@ ke chat agar label tombol di ROM-mu bisa ditambahkan ke `AutoService.kt`.
   dan proses latar belakangnya tetap dimatikan lewat Sweep. Nonaktifkan admin di Setelan > Keamanan > Aplikasi admin
   perangkat agar Force stop bisa dipakai; layanan foreground dihentikan dari pengaturan aplikasinya.
 - Tombol **Salin ADB** tetap berlaku untuk aplikasi seperti ini (membatasi aktivitas latar belakangnya secara permanen).
+
+## Fitur tambahan
+- **Deep clean** (tab Bersihkan): memindai seluruh penyimpanan lalu menampilkan kategori untuk dicentang:
+  file sementara/log, cache dan thumbnail sisa, tempat sampah, folder kosong, sisa data aplikasi yang sudah
+  dihapus (OBB dan installer APK tidak dicentang secara bawaan). Folder isi pengguna (DCIM, Download, dll.)
+  hanya dicari file sementara yang pasti.
+- **Jaga suhu** (tab Turbo): memantau suhu baterai; saat melewati batas, aplikasi latar belakang ditutup,
+  kecerahan diturunkan (opsional) lalu dikembalikan, dan notifikasi peringatan muncul.
+- **Mode Game (Turbo)** (tab Turbo): pilih game lalu Main. RAM dibersihkan, Jangan ganggu (hanya alarm, opsional),
+  monitor suhu/CPU/RAM melayang, Wi-Fi tanpa hemat daya. Berakhir otomatis saat keluar dari game (butuh Usage Access).
+  Tanpa root, CPU/GPU dan jaringan tidak bisa dipercepat; itu dilakukan Game Turbo bawaan MIUI.
+- **Recent tanpa Aksesibilitas**: aplikasi biasa tidak bisa menghapus kartu Recent aplikasi lain (hanya aplikasi sistem
+  seperti Keamanan MIUI yang bisa). Pakai tombol **Percepat MIUI** (membuka Keamanan MIUI). Cara otomatis di sini tetap
+  memakai Aksesibilitas, dengan cadangan tombol X MIUI.

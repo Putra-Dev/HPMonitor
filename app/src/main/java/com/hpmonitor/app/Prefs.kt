@@ -52,4 +52,22 @@ object Prefs {
     fun setClearRecents(c: Context, v: Boolean) {
         sp(c).edit().putBoolean("clear_recents", v).apply()
     }
+
+    fun flag(c: Context, key: String, def: Boolean): Boolean = sp(c).getBoolean(key, def)
+    fun setFlag(c: Context, key: String, v: Boolean) {
+        sp(c).edit().putBoolean(key, v).apply()
+    }
+
+    fun num(c: Context, key: String, def: Int): Int = sp(c).getInt(key, def)
+    fun setNum(c: Context, key: String, v: Int) {
+        sp(c).edit().putInt(key, v).apply()
+    }
+
+    /** Daftar game untuk Mode Turbo. */
+    fun games(c: Context): Set<String> =
+        HashSet<String>(sp(c).getStringSet("games", emptySet()) ?: emptySet())
+
+    fun setGames(c: Context, v: Set<String>) {
+        sp(c).edit().putStringSet("games", HashSet<String>(v)).apply()
+    }
 }

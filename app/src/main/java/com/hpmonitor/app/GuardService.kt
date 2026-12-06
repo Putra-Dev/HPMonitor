@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -17,6 +18,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import java.util.Locale
 
+/** Layanan latar belakang untuk Penjaga otomatis dan Jaga suhu. Berjalan bila salah satunya aktif. */
 class GuardService : Service() {
 
     companion object {
@@ -30,6 +32,11 @@ class GuardService : Service() {
         fun stop(c: Context) {
             c.stopService(Intent(c, GuardService::class.java))
         }
+
+        /** Jalankan layanan bila penjaga atau jaga suhu aktif; hentikan bila keduanya mati. */
+        fun sync(c: Context) {
+            if (Prefs.guardOn(c) || Prefs.flag(c, "thermal_on", false)) start(c) else stop(c)
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -39,11 +46,18 @@ class GuardService : Service() {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, i: Intent) {
             when (i.action) {
-                Intent.ACTION_SCREEN_OFF ->
-                    handler.postDelayed({ Guard.sweep(ctx) }, 3000)
+                Intent.ACTION_SCREEN_OFF -> {
+                    if (Prefs.guardOn(ctx)) handler.postDelayed({ Guard.sweep(ctx) }, 3000)
+                }
                 ACTION_SWEEP -> {
-                    if (!interactive() || Prefs.sweepWhileOn(ctx)) Guard.sweep(ctx)
+                    if (Prefs.guardOn(ctx) && (!interactive() || Prefs.sweepWhileOn(ctx))) Guard.sweep(ctx)
                     schedule()
+                }
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    if (Prefs.flag(ctx, "thermal_on", false)) {
+                        val t = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f
+                        Thermal.onTemperature(ctx, t)
+                    }
                 }
             }
         }
@@ -68,6 +82,7 @@ class GuardService : Service() {
     private fun intervalMs(): Long = Prefs.intervalMin(this).toLong() * 60000L
 
     private fun schedule() {
+        if (!Prefs.guardOn(this)) return
         val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
         am.setExactAndAllowWhileIdle(
             AlarmManager.ELAPSED_REALTIME_WAKEUP,
@@ -80,13 +95,15 @@ class GuardService : Service() {
         val s = stats.read()
         val pct = if (s.ramTotal > 0) (s.ramUsed * 100 / s.ramTotal).toInt() else 0
         val temp = String.format(Locale.US, "%.1f", s.batTemp)
-        val text = "RAM $pct%  •  Baterai ${s.batLevel}% $temp°C  •  Diizinkan: ${Prefs.whitelist(this).size} app"
+        val guard = if (Prefs.guardOn(this)) "Penjaga ${Prefs.whitelist(this).size} diizinkan" else "Penjaga mati"
+        val th = if (Prefs.flag(this, "thermal_on", false)) "Suhu dijaga" else "Suhu tidak dijaga"
+        val text = "RAM $pct%  •  Baterai ${s.batLevel}% $temp°C  •  $guard  •  $th"
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("Penjaga latar belakang aktif")
+            .setContentTitle("HP Monitor aktif")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
@@ -104,6 +121,7 @@ class GuardService : Service() {
 
         val f = IntentFilter()
         f.addAction(Intent.ACTION_SCREEN_OFF)
+        f.addAction(Intent.ACTION_BATTERY_CHANGED)
         f.addAction(ACTION_SWEEP)
         registerReceiver(receiver, f)
 
@@ -125,6 +143,7 @@ class GuardService : Service() {
         } catch (e: Exception) {
         }
         (getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(alarmIntent())
+        Thermal.restoreBrightness(this)
         super.onDestroy()
     }
 }

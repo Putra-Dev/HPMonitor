@@ -59,7 +59,7 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
         swGuard.isChecked = Prefs.guardOn(act)
         swGuard.setOnCheckedChangeListener { _, on ->
             Prefs.setGuardOn(act, on)
-            if (on) GuardService.start(act) else GuardService.stop(act)
+            GuardService.sync(act)
         }
         guard.addView(swGuard)
         guard.addView(Ui.space(act, 8))
@@ -123,6 +123,12 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
         swRec.isChecked = Prefs.clearRecents(act)
         swRec.setOnCheckedChangeListener { _, on -> Prefs.setClearRecents(act, on) }
         now.addView(swRec)
+        val swAll = Switch(act)
+        swAll.text = "Recent: pakai tombol X bila kartu tak bisa digeser (menutup semua kecuali yang dikunci MIUI)"
+        swAll.setTextColor(Ui.TEXT)
+        swAll.isChecked = Prefs.flag(act, "recent_all", false)
+        swAll.setOnCheckedChangeListener { _, on -> Prefs.setFlag(act, "recent_all", on) }
+        now.addView(swAll)
         now.addView(Ui.space(act, 12))
         now.addView(
             Ui.primaryButton(act, "Hentikan sekarang") { stopNow() },
@@ -137,6 +143,9 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
             Ui.row(
                 act,
                 Ui.ghostButton(act, "Periksa status") { tvStatus.text = statusText() },
+                Ui.ghostButton(act, "Percepat MIUI") {
+                    if (!Guard.openMiuiSecurity(act)) toast("Aplikasi Keamanan MIUI tidak ditemukan.")
+                },
                 Ui.ghostButton(act, "Salin diagnosa") { Guard.copyReport(act) }
             )
         )

@@ -42,6 +42,15 @@ class NavIcon(c: Context, kind: Int) : View(c) {
                 path.moveTo(14f, 10f)
                 path.lineTo(14f, 16f)
             }
+            3 -> { // petir (Turbo)
+                path.moveTo(13f, 2f)
+                path.lineTo(4f, 14f)
+                path.lineTo(11f, 14f)
+                path.lineTo(10f, 22f)
+                path.lineTo(20f, 9f)
+                path.lineTo(13f, 9f)
+                path.close()
+            }
             else -> { // perisai
                 path.moveTo(12f, 2f)
                 path.lineTo(20f, 5f)

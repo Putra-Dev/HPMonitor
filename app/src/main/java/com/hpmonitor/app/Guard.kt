@@ -125,9 +125,9 @@ object Guard {
     fun cacheSafe(c: Context, p: String): Boolean = p != c.packageName && p !in CACHE_SKIP
 
     /** Lapis 1 (lunak): minta sistem mematikan proses latar belakang tiap target. */
-    fun sweep(c: Context): Int {
+    fun sweep(c: Context, except: String? = null): Int {
         val am = c.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val t = targets(c)
+        val t = targets(c).filter { it != except }
         for (p in t) am.killBackgroundProcesses(p)
         return t.size
     }
@@ -179,6 +179,17 @@ object Guard {
         } catch (e: Exception) {
         }
         return out
+    }
+
+    /** Buka aplikasi Keamanan MIUI (tombol Percepat di sana membersihkan Recent tanpa Aksesibilitas). */
+    fun openMiuiSecurity(act: Activity): Boolean {
+        val i = act.packageManager.getLaunchIntentForPackage("com.miui.securitycenter") ?: return false
+        return try {
+            act.startActivity(i)
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 
     fun openDetails(act: Activity, pkg: String) {

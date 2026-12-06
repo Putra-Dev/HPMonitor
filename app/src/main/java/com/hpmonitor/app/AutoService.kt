@@ -75,6 +75,9 @@ class AutoService : AccessibilityService() {
         // Cocok persis (tombol konfirmasi dialog)
         private val OK_LABELS = listOf("ok", "oke", "ya", "yes")
 
+        // Tombol "hapus semua" di layar Recent (dicari lewat id view atau label)
+        private val CLEAR_LABELS = listOf("clear all", "hapus semua", "tutup semua", "bersihkan semua", "clean all")
+
         // Harus diawali kata ini; teks yang memuat "data" diabaikan
         private val CACHE_LABELS = listOf(
             "clear cache", "hapus cache", "kosongkan cache", "bersihkan cache", "hapus tembolok"
@@ -135,6 +138,7 @@ class AutoService : AccessibilityService() {
     private var recGestureAt = 0L
     private var recEmpty = 0
     private var recDismissed = 0
+    private var recClearTried = false
     private val recTries = HashMap<String, Int>()
 
     private var overlay: View? = null
@@ -431,9 +435,11 @@ class AutoService : AccessibilityService() {
         if (n == null || count[0] >= 150 || depth > 14) return
         count[0]++
         val t = nodeLabel(n)
-        if (t.isNotEmpty() || n.isClickable) {
+        val vid = n.viewIdResourceName
+        if (t.isNotEmpty() || n.isClickable || vid != null) {
             sb.append("  ".repeat(depth))
             sb.append(n.className?.toString()?.substringAfterLast('.') ?: "?")
+            if (vid != null) sb.append(" #").append(vid.substringAfter('/'))
             if (t.isNotEmpty()) sb.append(" \"").append(t.take(40)).append('"')
             if (n.isClickable) sb.append(" [klik]")
             if (!n.isEnabled) sb.append(" [mati]")
@@ -726,6 +732,7 @@ class AutoService : AccessibilityService() {
         recAt = SystemClock.uptimeMillis()
         recGestureAt = 0L
         recEmpty = 0
+        recClearTried = false
         recTries.clear()
         rep.append("\nRECENT: mulai (").append(recLabels.size).append(" nama target)\n")
         Toast.makeText(this, "Membersihkan layar Recent...", Toast.LENGTH_SHORT).show()
@@ -778,7 +785,25 @@ class AutoService : AccessibilityService() {
         if (hit == null) {
             recEmpty++
             if (recEmpty >= 3) {
-                if (recDismissed == 0) dumpRecents(rts)
+                if (recDismissed == 0) {
+                    dumpRecents(rts)
+                    // cadangan: tombol X "hapus semua" MIUI. Hanya bila diizinkan, karena ikut menutup
+                    // aplikasi di daftar izin (kecuali yang dikunci MIUI di Recent).
+                    if (!recClearTried &&
+                        (Prefs.flag(this, "recent_all", false) || Prefs.whitelist(this).isEmpty())
+                    ) {
+                        recClearTried = true
+                        val ok = clickClearAll(rts)
+                        rep.append("RECENT: tombol hapus semua ")
+                            .append(if (ok) "ditekan" else "tidak ditemukan").append('\n')
+                        if (ok) {
+                            recDismissed++
+                            recEmpty = 0
+                            recGestureAt = now
+                            return
+                        }
+                    }
+                }
                 endRecents()
             }
             return
@@ -852,6 +877,28 @@ class AutoService : AccessibilityService() {
             .append(b.centerX()).append(",").append(b.centerY()).append(") ")
             .append(if (ok) "terkirim" else "gagal").append('\n')
         return ok
+    }
+
+    private fun findClear(n: AccessibilityNodeInfo?, depth: Int, count: IntArray): AccessibilityNodeInfo? {
+        if (n == null || count[0] >= 400 || depth > 14) return null
+        count[0]++
+        val id = n.viewIdResourceName?.lowercase() ?: ""
+        val lb = nodeLabel(n).lowercase()
+        if (id.contains("clear") || id.contains("clean") || lb in CLEAR_LABELS) return n
+        for (i in 0 until n.childCount) {
+            val f = findClear(n.getChild(i), depth + 1, count)
+            if (f != null) return f
+        }
+        return null
+    }
+
+    private fun clickClearAll(rts: List<AccessibilityNodeInfo>): Boolean {
+        for (r in rts) {
+            val found = findClear(r, 0, IntArray(1)) ?: continue
+            val t = clickable(found) ?: found
+            if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        }
+        return false
     }
 
     private fun dumpRecents(rts: List<AccessibilityNodeInfo>) {

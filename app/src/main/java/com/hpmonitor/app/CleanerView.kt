@@ -4,6 +4,7 @@ import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.os.Build
 import android.os.Handler
@@ -34,6 +35,8 @@ class CleanerView(private val act: Activity) : ScrollView(act), Page {
     private val btn: Button = Ui.primaryButton(act, "Bersihkan sekarang") { cleanAll() }
     private val setupCard = Ui.card(act)
     private val listBox = LinearLayout(act)
+    private val tvDeep = Ui.text(act, "", 13f, Ui.ACCENT)
+    private val btnDeep: Button = Ui.ghostButton(act, "Deep clean") { deepScan() }
 
     init {
         val root = LinearLayout(act)
@@ -58,6 +61,23 @@ class CleanerView(private val act: Activity) : ScrollView(act), Page {
         hero.addView(Ui.space(act, 8))
         hero.addView(Ui.ghostButton(act, "Salin diagnosa") { Guard.copyReport(act) })
         root.addView(hero)
+
+        val deep = Ui.card(act)
+        deep.addView(Ui.text(act, "Deep clean", 16f, Ui.TEXT, true))
+        deep.addView(
+            Ui.text(
+                act,
+                "Cari sampah sampai ke akarnya di seluruh penyimpanan: file sementara dan log, cache dan thumbnail sisa, " +
+                    "tempat sampah, folder kosong, sisa data aplikasi yang sudah dihapus, dan installer APK. " +
+                    "Hasil ditampilkan dulu; kamu yang memilih apa yang dihapus.",
+                12f, Ui.MUTED
+            )
+        )
+        deep.addView(Ui.space(act, 10))
+        deep.addView(btnDeep)
+        deep.addView(Ui.space(act, 6))
+        deep.addView(tvDeep)
+        root.addView(deep)
 
         root.addView(setupCard)
         root.addView(Ui.section(act, "Aplikasi dengan cache terbesar"))
@@ -364,5 +384,76 @@ class CleanerView(private val act: Activity) : ScrollView(act), Page {
         AutoService.onFinish = null
         buildSetup()
         scan(true)
+    }
+
+    // ---------- deep clean ----------
+
+    private fun deepScan() {
+        if (busy) return
+        if (!CacheTools.hasStorage(act)) {
+            requestStorage()
+            Toast.makeText(act, "Izinkan akses penyimpanan, lalu tap lagi", Toast.LENGTH_LONG).show()
+            return
+        }
+        busy = true
+        btnDeep.isEnabled = false
+        tvDeep.text = "Memindai penyimpanan..."
+        Thread {
+            val cats = try {
+                DeepClean.scan(act) { p -> ui.post { tvDeep.text = "Memindai: " + p.takeLast(40) } }
+            } catch (e: Exception) {
+                emptyList<DeepClean.Cat>()
+            }
+            ui.post { showDeepDialog(cats) }
+        }.start()
+    }
+
+    private fun showDeepDialog(cats: List<DeepClean.Cat>) {
+        busy = false
+        btnDeep.isEnabled = true
+        if (cats.isEmpty()) {
+            tvDeep.text = "Tidak ada sampah yang ditemukan."
+            return
+        }
+        tvDeep.text = "Ditemukan ${Fmt.bytes(cats.sumOf { it.bytes })} yang bisa dihapus."
+        val labels = cats.map { it.title + "  —  " + Fmt.bytes(it.bytes) + " (" + it.files.size + ")" }.toTypedArray()
+        val checked = BooleanArray(cats.size) { cats[it].on }
+        AlertDialog.Builder(act)
+            .setTitle("Deep clean")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("Hapus yang dicentang") { _, _ ->
+                deepDelete(cats.filterIndexed { i, _ -> checked[i] })
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun deepDelete(sel: List<DeepClean.Cat>) {
+        if (sel.isEmpty()) {
+            tvDeep.text = "Tidak ada yang dipilih."
+            return
+        }
+        busy = true
+        btnDeep.isEnabled = false
+        tvDeep.text = "Menghapus..."
+        Thread {
+            val freed = DeepClean.delete(act, sel)
+            ui.post {
+                busy = false
+                btnDeep.isEnabled = true
+                animateDeep(freed)
+                scan(true)
+            }
+        }.start()
+    }
+
+    private fun animateDeep(freed: Long) {
+        val a = ValueAnimator.ofFloat(0f, freed.toFloat())
+        a.duration = 900
+        a.interpolator = DecelerateInterpolator()
+        a.addUpdateListener { anim ->
+            tvDeep.text = "Terbebas ±" + Fmt.bytes((anim.animatedValue as Float).toLong())
+        }
+        a.start()
     }
 }

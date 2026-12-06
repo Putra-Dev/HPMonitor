@@ -56,7 +56,8 @@ class MainActivity : Activity() {
         val specs = listOf<Triple<String, Int, View>>(
             Triple("Pantau", 0, DashboardView(this)),
             Triple("Bersihkan", 1, CleanerView(this)),
-            Triple("Latar belakang", 2, BackgroundView(this))
+            Triple("Latar belakang", 2, BackgroundView(this)),
+            Triple("Turbo", 3, TurboView(this))
         )
         for ((idx, spec) in specs.withIndex()) {
             val (label, kind, view) = spec
@@ -92,7 +93,7 @@ class MainActivity : Activity() {
 
         select(0)
 
-        if (Prefs.guardOn(this)) GuardService.start(this)
+        GuardService.sync(this)
     }
 
     private fun select(i: Int) {
