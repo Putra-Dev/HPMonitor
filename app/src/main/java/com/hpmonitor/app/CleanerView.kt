@@ -49,6 +49,8 @@ class CleanerView(private val act: Activity) : ScrollView(act), Page {
         hero.addView(tvStatus)
         bar.visibility = View.GONE
         hero.addView(bar)
+        hero.addView(Ui.space(act, 8))
+        hero.addView(Ui.ghostButton(act, "Salin diagnosa") { Guard.copyReport(act) })
         root.addView(hero)
 
         root.addView(setupCard)
@@ -134,16 +136,19 @@ class CleanerView(private val act: Activity) : ScrollView(act), Page {
             } else {
                 0L
             }
+            val extOk = CacheTools.externalReadable()
             val usage = CacheTools.hasUsage(act)
             val rows = if (usage) CacheTools.appCaches(act) else emptyList<CacheTools.Row>()
-            ui.post { render(ext, rows, usage) }
+            ui.post { render(ext, rows, usage, extOk) }
         }.start()
     }
 
-    private fun render(ext: Long, rows: List<CacheTools.Row>, usage: Boolean) {
+    private fun render(ext: Long, rows: List<CacheTools.Row>, usage: Boolean, extOk: Boolean) {
         val internal = rows.sumOf { it.cache }
         tvBig.text = Fmt.bytes(ext + internal)
-        tvSub.text = "Eksternal ${Fmt.bytes(ext)}  •  Internal " +
+        tvSub.text = "Eksternal ${Fmt.bytes(ext)}" +
+            (if (extOk) "" else " (folder tidak terbaca)") +
+            "  •  Internal " +
             (if (usage) Fmt.bytes(internal) else "butuh Usage Access")
 
         listBox.removeAllViews()
@@ -214,12 +219,21 @@ class CleanerView(private val act: Activity) : ScrollView(act), Page {
             tvStatus.text = "Membersihkan cache ($d/$t) $name"
             bar.progress = if (t > 0) d * 100 / t else 0
         }
-        AutoService.onFinish = { _, _ ->
-            Thread {
-                val after = CacheTools.appCaches(act).sumOf { it.cache }
-                val freedInt = if (before > after) before - after else 0L
-                ui.post { finishRun("Selesai. Terbebas ±${Fmt.bytes(freedExt + freedInt)}.") }
-            }.start()
+        AutoService.onFinish = { d, _ ->
+            if (d == 0) {
+                ui.post {
+                    finishRun(
+                        "$extMsg Cache aplikasi tidak ada yang terhapus (dibatalkan atau gagal). " +
+                            "Jika gagal, ketuk Salin diagnosa lalu kirim ke saya."
+                    )
+                }
+            } else {
+                Thread {
+                    val after = CacheTools.appCaches(act).sumOf { it.cache }
+                    val freedInt = if (before > after) before - after else 0L
+                    ui.post { finishRun("Selesai. Terbebas ±${Fmt.bytes(freedExt + freedInt)}.") }
+                }.start()
+            }
         }
         svc.run(AutoService.Mode.CACHE, targets.map { it.pkg })
     }

@@ -46,3 +46,8 @@ Aksesibilitas hanya menekan tombol Hapus cache / Force stop. Tidak pernah meneka
 
 Aplikasi sistem inti, launcher, keyboard, dialer, dan layanan push (gms, MIUI, Xiaomi) tidak pernah disentuh.
 Jika label tombol di ROM-mu berbeda, tambahkan ke daftar di `AutoService.kt` (bagian companion object).
+
+## Jika Force stop / Hapus cache gagal
+Layanan Aksesibilitas membaca semua jendela (dialog dan popup MIUI ikut) dan mencatat isi layar
+saat gagal. Ketuk **Salin diagnosa** (tab Bersihkan atau Latar belakang), lalu tempel hasilnya
+ke chat agar label tombol di ROM-mu bisa ditambahkan ke `AutoService.kt`.

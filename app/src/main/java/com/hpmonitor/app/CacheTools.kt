@@ -38,6 +38,9 @@ object CacheTools {
         return kids.map { File(it, "cache") }.filter { it.isDirectory }
     }
 
+    fun externalReadable(): Boolean =
+        File(Environment.getExternalStorageDirectory(), "Android/data").listFiles() != null
+
     fun thumbDirs(): List<File> =
         listOf(File(Environment.getExternalStorageDirectory(), "DCIM/.thumbnails"))
             .filter { it.isDirectory }

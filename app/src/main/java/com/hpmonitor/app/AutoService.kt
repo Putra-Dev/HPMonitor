@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -16,6 +17,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -24,10 +26,11 @@ import android.widget.Toast
 /**
  * Otomatisasi Info Aplikasi lewat Aksesibilitas, dua mode:
  *  - STOP  : tekan "Force stop" lalu konfirmasi OK.
- *  - CACHE : tekan "Hapus cache" (lewat Penyimpanan bila perlu).
+ *  - CACHE : tekan "Hapus cache" (lewat Penyimpanan / menu Hapus data bila perlu).
  *
- * Mesin memakai polling 200 ms (bukan menunggu event), tiap aplikasi punya batas waktu,
- * dan ada layar progres dengan tombol Batal. Tidak pernah menekan "Hapus data".
+ * Mesin memakai polling 200 ms, membaca SEMUA jendela aplikasi (dialog dan popup MIUI ikut),
+ * memastikan halaman milik aplikasi yang benar sebelum menekan apa pun, dan mencatat isi layar
+ * saat gagal (tombol "Salin diagnosa"). Tidak pernah menekan "Hapus data".
  * Jika label tombol di ROM-mu berbeda, tambahkan ke daftar di companion object.
  */
 class AutoService : AccessibilityService() {
@@ -44,8 +47,12 @@ class AutoService : AccessibilityService() {
         @Volatile
         var onFinish: ((Int, Int) -> Unit)? = null
 
-        private const val PAGE_TIMEOUT = 3500L
-        private const val STEP_TIMEOUT = 2200L
+        /** Catatan isi layar saat gagal; disalin lewat tombol "Salin diagnosa". */
+        @Volatile
+        var report: String = ""
+
+        private const val PAGE_TIMEOUT = 6000L
+        private const val STEP_TIMEOUT = 3500L
 
         // Cocok sebagian (huruf kecil)
         private val STOP_LABELS = listOf(
@@ -60,7 +67,7 @@ class AutoService : AccessibilityService() {
             "clear cache", "hapus cache", "kosongkan cache", "bersihkan cache", "hapus tembolok"
         )
 
-        // Hanya untuk berpindah ke halaman yang berisi tombol cache (cocok persis)
+        // Hanya untuk berpindah ke halaman/menu yang berisi tombol cache (cocok persis)
         private val NAV_LABELS = listOf(
             "storage & cache", "penyimpanan & cache", "penyimpanan dan cache",
             "storage", "penyimpanan", "clear data", "hapus data"
@@ -77,13 +84,17 @@ class AutoService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val queue = ArrayDeque<String>()
+    private val rep = StringBuilder()
     private var mode = Mode.STOP
     private var running = false
     private var cur: String? = null
+    private var curLabel = ""
+    private var note = ""
     private var phase = 0 // 1 cari tombol, 2 konfirmasi / tunggu tombol cache, 3 jeda singkat
     private var phaseAt = 0L
     private var pkgAt = 0L
     private var opened = 0
+    private var pageReady = false
     private var navClicked = false
     private var total = 0
     private var done = 0
@@ -120,6 +131,10 @@ class AutoService : AccessibilityService() {
         done = 0
         skipped = 0
         failStreak = 0
+        rep.setLength(0)
+        rep.append("Mode: ").append(m).append("  |  ").append(Build.MODEL)
+            .append("  |  Android ").append(Build.VERSION.RELEASE).append('\n')
+        report = ""
         running = true
         showOverlay(if (m == Mode.STOP) "Menghentikan aplikasi" else "Membersihkan cache")
         advance()
@@ -177,13 +192,15 @@ class AutoService : AccessibilityService() {
             return
         }
         cur = p
+        curLabel = labelOf(p)
         navClicked = false
+        pageReady = false
+        note = ""
         opened = 0
         pkgAt = SystemClock.uptimeMillis()
-        val label = labelOf(p)
         val n = done + skipped
-        onProgress?.invoke(n, total, label)
-        overlaySub?.text = "${n + 1} dari $total  •  $label"
+        onProgress?.invoke(n, total, curLabel)
+        overlaySub?.text = "${n + 1} dari $total  •  $curLabel"
         overlayBar?.progress = if (total > 0) n * 100 / total else 0
         open(p)
     }
@@ -197,14 +214,15 @@ class AutoService : AccessibilityService() {
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.fromParts("package", p, null)
             )
-            i.addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TASK or
-                    Intent.FLAG_ACTIVITY_NO_ANIMATION or
-                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
-            )
+            var f = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+            // Bersihkan tumpukan Pengaturan tiap beberapa aplikasi agar tidak menumpuk
+            if ((done + skipped) % 6 == 0) f = f or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            i.addFlags(f)
             startActivity(i)
         } catch (e: Exception) {
+            note = "startActivity gagal: ${e.javaClass.simpleName}"
         }
     }
 
@@ -215,46 +233,39 @@ class AutoService : AccessibilityService() {
     }
 
     private fun skip() {
+        recordSkip(cur ?: "")
         skipped++
         failStreak++
         if (failStreak >= 3) {
-            abort("Gagal 3 kali berturut-turut. Pastikan izin pop-up MIUI aktif dan layar menyala.")
+            abort("Gagal 3 kali berturut-turut. Ketuk \"Salin diagnosa\" lalu kirim ke saya.")
             return
         }
         advance()
     }
 
-    // ---------- satu langkah (dipanggil tiap 200 ms) ----------
+    // ---------- membaca layar ----------
 
-    private fun step() {
-        val p = cur ?: return
-        val now = SystemClock.uptimeMillis()
-
-        if (phase == 3) {
-            if (now - phaseAt >= 350L) completeNow()
-            return
+    /** Semua jendela aplikasi selain aplikasi ini (dialog dan popup ikut). */
+    private fun roots(): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        try {
+            for (w in windows) {
+                if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val r = w.root ?: continue
+                if (r.packageName?.toString() == packageName) continue
+                out.add(r)
+            }
+        } catch (e: Exception) {
         }
-
-        val timeout = if (phase == 1) PAGE_TIMEOUT else STEP_TIMEOUT
-        val since = if (phase == 1) pkgAt else phaseAt
-        if (now - since > timeout) {
-            skip()
-            return
+        if (out.isEmpty()) {
+            val r = rootInActiveWindow
+            if (r != null && r.packageName?.toString() != packageName) out.add(r)
         }
-
-        val root = rootInActiveWindow ?: return
-        if (phase == 1 && root.packageName?.toString() == packageName) {
-            // Pengaturan belum terbuka; coba buka sekali lagi
-            if (opened < 2 && now - phaseAt > 1300L) open(p)
-            return
-        }
-
-        if (mode == Mode.STOP) {
-            if (phase == 1) findStop(root, now) else confirm(root, now)
-        } else {
-            findCache(root, now)
-        }
+        return out
     }
+
+    private fun nodeLabel(n: AccessibilityNodeInfo): String =
+        (n.text ?: n.contentDescription)?.toString()?.trim() ?: ""
 
     private fun clickable(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         var x: AccessibilityNodeInfo? = n
@@ -267,89 +278,212 @@ class AutoService : AccessibilityService() {
         return null
     }
 
-    private fun findStop(root: AccessibilityNodeInfo, now: Long) {
-        for (label in STOP_LABELS) {
-            val nodes = root.findAccessibilityNodeInfosByText(label) ?: continue
+    private fun hasText(rts: List<AccessibilityNodeInfo>, s: String): Boolean {
+        if (s.isEmpty()) return true
+        for (r in rts) {
+            val nodes = r.findAccessibilityNodeInfosByText(s)
+            if (nodes != null && nodes.isNotEmpty()) return true
+        }
+        return false
+    }
+
+    /** Jalankan [fn] untuk setiap node yang cocok dengan [label]; berhenti saat [fn] mengembalikan true. */
+    private fun each(
+        rts: List<AccessibilityNodeInfo>,
+        label: String,
+        fn: (AccessibilityNodeInfo) -> Boolean
+    ): Boolean {
+        for (r in rts) {
+            val nodes = r.findAccessibilityNodeInfosByText(label) ?: continue
             for (n in nodes) {
-                val t = clickable(n) ?: continue
-                if (!t.isEnabled) {
-                    // tombol nonaktif = aplikasi sudah berhenti
-                    completeNow()
-                    return
-                }
-                if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    phase = 2
-                    phaseAt = now
-                    return
-                }
+                if (fn(n)) return true
             }
+        }
+        return false
+    }
+
+    private fun dumpTree(n: AccessibilityNodeInfo?, depth: Int, sb: StringBuilder, count: IntArray) {
+        if (n == null || count[0] >= 150 || depth > 14) return
+        count[0]++
+        val t = nodeLabel(n)
+        if (t.isNotEmpty() || n.isClickable) {
+            sb.append("  ".repeat(depth))
+            sb.append(n.className?.toString()?.substringAfterLast('.') ?: "?")
+            if (t.isNotEmpty()) sb.append(" \"").append(t.take(40)).append('"')
+            if (n.isClickable) sb.append(" [klik]")
+            if (!n.isEnabled) sb.append(" [mati]")
+            sb.append('\n')
+        }
+        for (i in 0 until n.childCount) dumpTree(n.getChild(i), depth + 1, sb, count)
+    }
+
+    private fun recordSkip(p: String) {
+        if (rep.length > 24000) return
+        rep.append("\n=== GAGAL: ").append(p)
+            .append(" | fase=").append(phase)
+            .append(" | navKlik=").append(navClicked)
+            .append(" | halamanSiap=").append(pageReady).append('\n')
+        if (note.isNotEmpty()) rep.append("Catatan: ").append(note).append('\n')
+        val rts = roots()
+        if (rts.isEmpty()) rep.append("(tidak ada jendela aplikasi lain yang terbaca)\n")
+        for (r in rts) {
+            rep.append("[jendela ").append(r.packageName).append("]\n")
+            dumpTree(r, 0, rep, IntArray(1))
+        }
+        report = rep.toString()
+    }
+
+    // ---------- satu langkah (dipanggil tiap 200 ms) ----------
+
+    private fun step() {
+        val p = cur ?: return
+        val now = SystemClock.uptimeMillis()
+
+        if (phase == 3) {
+            if (now - phaseAt >= 400L) completeNow()
+            return
+        }
+
+        val timeout = if (phase == 1) PAGE_TIMEOUT else STEP_TIMEOUT
+        val since = if (phase == 1) pkgAt else phaseAt
+        if (now - since > timeout) {
+            skip()
+            return
+        }
+
+        val rts = roots()
+        if (rts.isEmpty()) {
+            note = "Halaman Pengaturan belum terbuka (izin pop-up MIUI?)."
+            if (phase == 1 && opened < 2 && now - phaseAt > 1500L) open(p)
+            return
+        }
+
+        if (phase == 1 && !pageReady) {
+            // Pastikan ini halaman aplikasi yang benar (bukan sisa halaman sebelumnya)
+            pageReady = hasText(rts, curLabel) || now - pkgAt > 1500L
+            if (!pageReady) return
+        }
+
+        if (mode == Mode.STOP) {
+            if (phase == 1) findStop(rts, now) else confirm(rts, now)
+        } else {
+            findCache(rts, now)
         }
     }
 
-    private fun confirm(root: AccessibilityNodeInfo, now: Long) {
-        for (label in OK_LABELS) {
-            val nodes = root.findAccessibilityNodeInfosByText(label) ?: continue
-            for (n in nodes) {
-                val txt = n.text?.toString()?.trim() ?: continue
-                if (!txt.equals(label, ignoreCase = true)) continue
-                val t = clickable(n) ?: continue
-                if (t.isEnabled && t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    phase = 3
+    private fun findStop(rts: List<AccessibilityNodeInfo>, now: Long) {
+        for (label in STOP_LABELS) {
+            val hit = each(rts, label) { n ->
+                val t = clickable(n)
+                if (t == null) {
+                    false
+                } else if (!t.isEnabled) {
+                    // tombol nonaktif = aplikasi sudah berhenti
+                    completeNow()
+                    true
+                } else if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    phase = 2
                     phaseAt = now
-                    return
+                    true
+                } else {
+                    false
                 }
             }
+            if (hit) return
+        }
+        note = "Tombol Force stop tidak ditemukan."
+    }
+
+    private fun confirm(rts: List<AccessibilityNodeInfo>, now: Long) {
+        for (label in OK_LABELS) {
+            val hit = each(rts, label) { n ->
+                if (!nodeLabel(n).equals(label, ignoreCase = true)) {
+                    false
+                } else {
+                    val t = clickable(n)
+                    if (t != null && t.isEnabled && t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        phase = 3
+                        phaseAt = now
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+            if (hit) return
         }
         // Tidak ada dialog tapi tombol Force stop sudah nonaktif = sudah berhenti
         for (label in STOP_LABELS) {
-            val nodes = root.findAccessibilityNodeInfosByText(label) ?: continue
-            for (n in nodes) {
-                val t = clickable(n) ?: continue
-                if (!t.isEnabled) {
+            val hit = each(rts, label) { n ->
+                val t = clickable(n)
+                if (t != null && !t.isEnabled) {
                     completeNow()
-                    return
+                    true
+                } else {
+                    false
                 }
             }
+            if (hit) return
         }
+        note = "Tombol konfirmasi OK tidak ditemukan."
     }
 
-    private fun findCache(root: AccessibilityNodeInfo, now: Long) {
-        // 1) tombol "Hapus cache" langsung
+    private fun tapCache(n: AccessibilityNodeInfo, now: Long): Boolean {
+        val t = clickable(n) ?: return false
+        if (!t.isEnabled) {
+            // tombol nonaktif = cache sudah kosong
+            completeNow()
+            return true
+        }
+        if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            phase = 3
+            phaseAt = now
+            return true
+        }
+        return false
+    }
+
+    private fun tapNav(n: AccessibilityNodeInfo, now: Long): Boolean {
+        val t = clickable(n) ?: return false
+        if (!t.isEnabled) return false
+        if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            navClicked = true
+            phase = 2
+            phaseAt = now
+            return true
+        }
+        return false
+    }
+
+    private fun findCache(rts: List<AccessibilityNodeInfo>, now: Long) {
+        // 1) tombol "Hapus cache"
         for (label in CACHE_LABELS) {
-            val nodes = root.findAccessibilityNodeInfosByText(label) ?: continue
-            for (n in nodes) {
-                val txt = n.text?.toString()?.trim()?.lowercase() ?: continue
-                if (!txt.startsWith(label) || txt.contains("data")) continue
-                val t = clickable(n) ?: continue
-                if (!t.isEnabled) {
-                    // tombol nonaktif = cache sudah kosong
-                    completeNow()
-                    return
-                }
-                if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    phase = 3
-                    phaseAt = now
-                    return
-                }
+            val hit = each(rts, label) { n ->
+                val txt = nodeLabel(n).lowercase()
+                if (!txt.startsWith(label) || txt.contains("data")) false else tapCache(n, now)
             }
+            if (hit) return
         }
-        // 2) pindah satu kali ke halaman Penyimpanan (hanya membuka, tidak menghapus apa pun)
-        if (navClicked || phase != 1) return
+        if (navClicked || phase != 1) {
+            note = "Tombol Hapus cache tidak ditemukan."
+            return
+        }
+        // 2) baris yang memuat kata cache (mis. "Penyimpanan & cache"): hanya berpindah halaman
+        for (word in listOf("cache", "tembolok")) {
+            val hit = each(rts, word) { n ->
+                val txt = nodeLabel(n).lowercase()
+                if (txt.length > 40 || txt.contains("data")) false else tapNav(n, now)
+            }
+            if (hit) return
+        }
+        // 3) menu Penyimpanan / Hapus data (hanya membuka menu, tidak menghapus apa pun)
         for (label in NAV_LABELS) {
-            val nodes = root.findAccessibilityNodeInfosByText(label) ?: continue
-            for (n in nodes) {
-                val txt = n.text?.toString()?.trim() ?: continue
-                if (!txt.equals(label, ignoreCase = true)) continue
-                val t = clickable(n) ?: continue
-                if (!t.isEnabled) continue
-                if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    navClicked = true
-                    phase = 2
-                    phaseAt = now
-                    return
-                }
+            val hit = each(rts, label) { n ->
+                if (!nodeLabel(n).equals(label, ignoreCase = true)) false else tapNav(n, now)
             }
+            if (hit) return
         }
+        note = "Menu Penyimpanan / Hapus data tidak ditemukan."
     }
 
     // ---------- layar progres (overlay aksesibilitas) ----------

@@ -93,6 +93,8 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
             )
         )
         now.addView(Ui.space(act, 6))
+        now.addView(Ui.row(act, Ui.ghostButton(act, "Salin diagnosa") { Guard.copyReport(act) }))
+        now.addView(Ui.space(act, 6))
         now.addView(
             Ui.text(
                 act,

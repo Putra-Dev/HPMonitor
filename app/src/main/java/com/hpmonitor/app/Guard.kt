@@ -2,6 +2,8 @@ package com.hpmonitor.app
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -9,6 +11,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import android.telecom.TelecomManager
+import android.widget.Toast
 
 data class AppItem(val pkg: String, val label: String)
 
@@ -132,5 +135,17 @@ object Guard {
         } catch (e: Exception) {
             openDetails(act, act.packageName)
         }
+    }
+
+    /** Salin catatan isi layar dari percobaan otomatisasi terakhir (untuk dikirim saat gagal). */
+    fun copyReport(act: Activity) {
+        val txt = AutoService.report
+        if (txt.isEmpty()) {
+            Toast.makeText(act, "Belum ada diagnosa. Jalankan pembersihan atau penghentian dulu.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val cm = act.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("diagnosa", txt))
+        Toast.makeText(act, "Diagnosa disalin. Tempel dan kirim ke saya.", Toast.LENGTH_LONG).show()
     }
 }
