@@ -70,4 +70,9 @@ object Prefs {
     fun setGames(c: Context, v: Set<String>) {
         sp(c).edit().putStringSet("games", HashSet<String>(v)).apply()
     }
+
+    fun str(c: Context, key: String): String = sp(c).getString(key, "") ?: ""
+    fun setStr(c: Context, key: String, v: String) {
+        sp(c).edit().putString(key, v).apply()
+    }
 }

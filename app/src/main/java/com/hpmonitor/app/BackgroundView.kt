@@ -118,17 +118,19 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
         )
         now.addView(Ui.space(act, 8))
         val swRec = Switch(act)
-        swRec.text = "Buang juga dari layar Recent"
+        swRec.text = "Bersihkan layar Recent (tombol X)"
         swRec.setTextColor(Ui.TEXT)
         swRec.isChecked = Prefs.clearRecents(act)
         swRec.setOnCheckedChangeListener { _, on -> Prefs.setClearRecents(act, on) }
         now.addView(swRec)
-        val swAll = Switch(act)
-        swAll.text = "Recent: pakai tombol X bila kartu tak bisa digeser (menutup semua kecuali yang dikunci MIUI)"
-        swAll.setTextColor(Ui.TEXT)
-        swAll.isChecked = Prefs.flag(act, "recent_all", false)
-        swAll.setOnCheckedChangeListener { _, on -> Prefs.setFlag(act, "recent_all", on) }
-        now.addView(swAll)
+        now.addView(
+            Ui.text(
+                act,
+                "Tombol X menutup SEMUA kartu Recent kecuali yang dikunci MIUI. Kunci kartu WhatsApp dan HP Monitor " +
+                    "dulu (tekan lama kartunya, pilih kunci) agar tidak ikut tertutup.",
+                11f, Ui.WARN
+            )
+        )
         now.addView(Ui.space(act, 12))
         now.addView(
             Ui.primaryButton(act, "Hentikan sekarang") { stopNow() },
@@ -275,7 +277,7 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
             val svc = AutoService.instance
             if (AutoService.isEnabled(act) && svc != null) {
                 val t = Guard.targets(act, true)
-                val labels = if (Prefs.clearRecents(act)) Guard.recentsLabels(act) else emptyList<String>()
+                val labels = if (Prefs.clearRecents(act)) listOf("recent") else emptyList<String>()
                 if (t.isEmpty() && labels.isEmpty()) {
                     tvStatus.text = statusText()
                     toast("Semua aplikasi target sudah berhenti.")

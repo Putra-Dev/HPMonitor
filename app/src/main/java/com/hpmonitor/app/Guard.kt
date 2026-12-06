@@ -215,7 +215,7 @@ object Guard {
 
     /** Salin catatan isi layar dari percobaan otomatisasi terakhir (untuk dikirim saat gagal). */
     fun copyReport(act: Activity) {
-        val txt = AutoService.report
+        val txt = if (AutoService.report.isNotEmpty()) AutoService.report else Prefs.str(act, "last_report")
         if (txt.isEmpty()) {
             Toast.makeText(act, "Belum ada diagnosa. Jalankan pembersihan atau penghentian dulu.", Toast.LENGTH_LONG).show()
             return

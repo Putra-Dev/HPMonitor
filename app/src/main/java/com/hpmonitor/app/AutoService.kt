@@ -215,6 +215,11 @@ class AutoService : AccessibilityService() {
         removeOverlay()
     }
 
+    private fun persistReport() {
+        report = rep.toString()
+        Prefs.setStr(this, "last_report", report.takeLast(20000))
+    }
+
     private fun cancelByUser() {
         stopEngine()
         publishReport()
@@ -236,6 +241,7 @@ class AutoService : AccessibilityService() {
         report = rep.toString()
         lastAlive = ArrayList(aliveNow)
         lastLocked = ArrayList(lockedNow)
+        Prefs.setStr(this, "last_report", report.takeLast(20000))
     }
 
     private fun finish() {
@@ -246,7 +252,7 @@ class AutoService : AccessibilityService() {
         stopEngine()
         publishReport()
         var msg = if (total > 0) "Selesai: $done dari $total aplikasi" else "Selesai"
-        if (recLabels.isNotEmpty()) msg += "  •  Recent: $recDismissed kartu dibuang"
+        if (recLabels.isNotEmpty()) msg += if (recDismissed > 0) "  •  Recent dibersihkan" else "  •  Recent: tombol X gagal"
         if (mode == Mode.STOP) {
             val gain = (availMem() - memStart) / (1024L * 1024L)
             if (gain > 20L) msg += "  •  RAM kosong +$gain MB"
@@ -741,7 +747,7 @@ class AutoService : AccessibilityService() {
 
     private fun endRecents() {
         stage = 0
-        rep.append("RECENT: dibuang ").append(recDismissed).append(" kartu\n")
+        rep.append("RECENT: selesai (tombol X ").append(if (recDismissed > 0) "ditekan" else "gagal").append(")\n")
         finalFinish()
     }
 
@@ -765,141 +771,28 @@ class AutoService : AccessibilityService() {
         return out
     }
 
+    /** Layar Recent: hanya tombol X "hapus semua" yang ditekan. */
     private fun stepRecents(now: Long) {
-        if (now - recAt > 25000L) {
+        if (now - recAt > 15000L) {
             rep.append("RECENT: batas waktu\n")
             endRecents()
             return
         }
+        if (recGestureAt != 0L) {
+            // X sudah ditekan: tunggu animasi lalu selesai
+            if (now - recGestureAt >= 1500L) endRecents()
+            return
+        }
         if (now - recAt < 1500L) return // tunggu layar Recent terbuka
-        if (now - recGestureAt < 800L) return // tunggu animasi kartu
         val rts = recentsRoots()
-        if (rts.isEmpty()) {
-            if (now - recAt > 5000L) {
-                rep.append("RECENT: jendela tidak terbaca\n")
-                endRecents()
-            }
-            return
-        }
-        val hit = findRecentCard(rts)
-        if (hit == null) {
-            recEmpty++
-            if (recEmpty >= 3) {
-                if (recDismissed == 0) {
-                    dumpRecents(rts)
-                    // cadangan: tombol X "hapus semua" MIUI. Hanya bila diizinkan, karena ikut menutup
-                    // aplikasi di daftar izin (kecuali yang dikunci MIUI di Recent).
-                    if (!recClearTried &&
-                        (Prefs.flag(this, "recent_all", false) || Prefs.whitelist(this).isEmpty())
-                    ) {
-                        recClearTried = true
-                        val ok = clickClearAll(rts, Prefs.flag(this, "recent_all", false))
-                        rep.append("RECENT: tombol hapus semua ")
-                            .append(if (ok) "ditekan" else "tidak ditemukan").append('\n')
-                        if (ok) {
-                            recDismissed++
-                            recEmpty = 0
-                            recGestureAt = now
-                            return
-                        }
-                    }
-                }
-                endRecents()
-            }
-            return
-        }
-        recEmpty = 0
-        if (dismissCard(hit.first, hit.second)) recDismissed++
+        if (rts.isEmpty() && now - recAt < 4000L) return
+        persistReport() // simpan dulu: menutup semua bisa ikut mematikan aplikasi ini
+        val how = pressClearAll(rts)
+        rep.append("RECENT: tombol X ").append(how ?: "tidak bisa ditekan").append('\n')
+        if (how == null && rts.isNotEmpty()) dumpRecents(rts)
         recGestureAt = now
-    }
-
-    /** Cari kartu aplikasi target berdasarkan nama persis di layar Recent. */
-    private fun findRecentCard(rts: List<AccessibilityNodeInfo>): Pair<AccessibilityNodeInfo, String>? {
-        for (label in recLabels) {
-            if ((recTries[label] ?: 0) >= 3) continue
-            for (r in rts) {
-                val nodes = r.findAccessibilityNodeInfosByText(label) ?: continue
-                for (n in nodes) {
-                    if (nodeLabel(n).equals(label, ignoreCase = true)) return Pair(n, label)
-                }
-            }
-        }
-        return null
-    }
-
-    /** Perkiraan kotak kartu; bila struktur tidak jelas, pakai posisi di bawah judul kartu. */
-    private fun cardBounds(n: AccessibilityNodeInfo): Rect {
-        val dm = resources.displayMetrics
-        val r = Rect()
-        var x: AccessibilityNodeInfo? = n.parent
-        var depth = 0
-        while (x != null && depth < 5) {
-            x.getBoundsInScreen(r)
-            if (r.height() >= 300 && r.width() >= 200 &&
-                r.width() <= dm.widthPixels * 0.8f && r.height() <= dm.heightPixels * 0.85f
-            ) return Rect(r)
-            x = x.parent
-            depth++
-        }
-        n.getBoundsInScreen(r)
-        return Rect(r.left, r.bottom, r.left + 320, r.bottom + 520)
-    }
-
-    /** Geser kartu: 0 = kanan, 1 = kiri, 2 = atas. */
-    private fun swipeCard(b: Rect, dir: Int): Boolean {
-        val dm = resources.displayMetrics
-        val w = dm.widthPixels
-        val h = dm.heightPixels
-        val path = Path()
-        when (dir) {
-            0 -> {
-                path.moveTo((b.left + b.width() / 4).toFloat(), b.centerY().toFloat())
-                path.lineTo((w - 4).toFloat(), b.centerY().toFloat())
-            }
-            1 -> {
-                path.moveTo((b.right - b.width() / 4).toFloat(), b.centerY().toFloat())
-                path.lineTo(4f, b.centerY().toFloat())
-            }
-            else -> {
-                path.moveTo(b.centerX().toFloat(), b.centerY().toFloat())
-                path.lineTo(
-                    b.centerX().toFloat(),
-                    maxOf(10, b.centerY() - (h * 0.55f).toInt()).toFloat()
-                )
-            }
-        }
-        val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 140L))
-            .build()
-        return dispatchGesture(g, null, null)
-    }
-
-    private fun dismissCard(n: AccessibilityNodeInfo, label: String): Boolean {
-        val attempt = (recTries[label] ?: 0) + 1
-        recTries[label] = attempt
-        if (attempt == 1) {
-            // 1) aksi DISMISS bawaan bila launcher menyediakannya
-            var x: AccessibilityNodeInfo? = n
-            var depth = 0
-            while (x != null && depth < 4) {
-                val can = x.actionList.any { it.id == AccessibilityNodeInfo.ACTION_DISMISS }
-                if (can && x.performAction(AccessibilityNodeInfo.ACTION_DISMISS)) {
-                    rep.append("RECENT: ").append(label).append(" -> aksi dismiss\n")
-                    return true
-                }
-                x = x.parent
-                depth++
-            }
-        }
-        // 2) geser kartu ke samping: percobaan 1 ke kanan, 2 ke kiri, 3 ke atas
-        val dir = (attempt - 1) % 3
-        val b = cardBounds(n)
-        val ok = swipeCard(b, dir)
-        rep.append("RECENT: ").append(label).append(" -> geser ")
-            .append(arrayOf("kanan", "kiri", "atas")[dir])
-            .append(" dari (").append(b.centerX()).append(",").append(b.centerY()).append(") ")
-            .append(if (ok) "terkirim" else "gagal").append('\n')
-        return ok
+        recDismissed = if (how != null) 1 else 0
+        persistReport()
     }
 
     private fun findClear(n: AccessibilityNodeInfo?, depth: Int, count: IntArray): AccessibilityNodeInfo? {
@@ -915,26 +808,30 @@ class AutoService : AccessibilityService() {
         return null
     }
 
-    private fun clickClearAll(rts: List<AccessibilityNodeInfo>, blind: Boolean): Boolean {
+    /**
+     * Tekan tombol X. Pertama dicari lewat id/label; bila tidak ketemu, ketuk posisinya
+     * di layar Recent MIUI (tengah, sekitar 86% dari atas). Mengembalikan cara yang dipakai.
+     */
+    private fun pressClearAll(rts: List<AccessibilityNodeInfo>): String? {
         for (r in rts) {
             val found = findClear(r, 0, IntArray(1)) ?: continue
             val t = clickable(found) ?: found
-            if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return "ditekan lewat " + (found.viewIdResourceName ?: nodeLabel(found))
+            }
         }
-        if (!blind) return false
-        // Terakhir: ketuk posisi tombol X di layar Recent MIUI (tengah, di atas bilah navigasi)
         val dm = resources.displayMetrics
         val p = Path()
         p.moveTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.858f)
         val g = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(p, 0L, 60L))
             .build()
-        return dispatchGesture(g, null, null)
+        return if (dispatchGesture(g, null, null)) "diketuk di posisi 50% x 86%" else null
     }
 
     private fun dumpRecents(rts: List<AccessibilityNodeInfo>) {
         if (rep.length > 24000) return
-        rep.append("\n=== RECENT: tidak ada kartu target yang dibuang. Isi layar:\n")
+        rep.append("\n=== RECENT: isi layar saat tombol X tidak ditemukan lewat id/label:\n")
         for (r in rts) {
             rep.append("[jendela ").append(r.packageName).append("]\n")
             dumpTree(r, 0, rep, IntArray(1))

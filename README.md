@@ -93,3 +93,7 @@ Jendela mengambang (overlay) dan layanan Aksesibilitas yang aktif bisa dianggap 
 online (risiko peringatan atau banned; tidak ada jaminan aman). Karena itu monitor melayang mati secara bawaan dan statistik
 (suhu, CPU, RAM) ditampilkan di notifikasi Turbo. Untuk game kompetitif, pertimbangkan juga mematikan layanan Aksesibilitas
 HP Monitor selama bermain (Turbo sendiri tidak membutuhkannya).
+
+## Layar Recent
+Pembersihan Recent kini hanya memakai tombol X ("hapus semua") MIUI, lewat id/label tombol atau ketukan di posisinya.
+X menutup semua kartu kecuali yang dikunci MIUI, jadi kunci kartu WhatsApp dan HP Monitor (tekan lama kartu > kunci).
