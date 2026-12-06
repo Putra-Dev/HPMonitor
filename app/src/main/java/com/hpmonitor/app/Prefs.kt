@@ -21,4 +21,23 @@ object Prefs {
     fun setSweepWhileOn(c: Context, v: Boolean) {
         sp(c).edit().putBoolean("sweep_on", v).apply()
     }
+
+    /** Ukuran cache (byte) tepat setelah aplikasi dibersihkan; dipakai agar sisa kecil tidak ditampilkan lagi. */
+    fun cleared(c: Context): Map<String, Long> {
+        val out = HashMap<String, Long>()
+        val set = sp(c).getStringSet("cleared", emptySet()) ?: emptySet()
+        for (e in set) {
+            val i = e.lastIndexOf('|')
+            if (i <= 0) continue
+            val v = e.substring(i + 1).toLongOrNull() ?: continue
+            out[e.substring(0, i)] = v
+        }
+        return out
+    }
+
+    fun setCleared(c: Context, m: Map<String, Long>) {
+        val s = HashSet<String>()
+        for ((k, v) in m) s.add("$k|$v")
+        sp(c).edit().putStringSet("cleared", s).apply()
+    }
 }

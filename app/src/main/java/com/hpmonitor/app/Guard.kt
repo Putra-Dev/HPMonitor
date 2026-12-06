@@ -27,6 +27,16 @@ object Guard {
         "com.mediatek"
     )
 
+    /** Pengecualian dari awalan com.android. (aplikasi biasa yang boleh dihentikan). */
+    private val CORE_EXCEPTIONS = setOf("com.android.chrome", "com.android.vending")
+
+    /** Paket inti: jangan dihentikan (sistem, MIUI, push, dan jam/kalender agar alarm tidak hilang). */
+    private fun isCore(p: String): Boolean {
+        if (p in CORE_EXCEPTIONS) return false
+        if (p.contains("deskclock") || p.contains("calendar")) return true
+        return PROTECTED_PREFIX.any { p.startsWith(it) }
+    }
+
     /** Paket yang tidak ikut dihapus cache-nya lewat Aksesibilitas. */
     private val CACHE_SKIP = setOf("android", "com.android.settings", "com.miui.securitycenter")
 
@@ -56,6 +66,10 @@ object Guard {
         } catch (e: Exception) {
         }
         try {
+            android.provider.Telephony.Sms.getDefaultSmsPackage(c)?.let { s.add(it) }
+        } catch (e: Exception) {
+        }
+        try {
             Settings.Secure.getString(c.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
                 ?.substringBefore('/')?.let { s.add(it) }
         } catch (e: Exception) {
@@ -70,7 +84,7 @@ object Guard {
         false
     }
 
-    private fun isStopped(pm: PackageManager, p: String): Boolean = try {
+    fun isStopped(pm: PackageManager, p: String): Boolean = try {
         (pm.getApplicationInfo(p, 0).flags and ApplicationInfo.FLAG_STOPPED) != 0
     } catch (e: Exception) {
         false
@@ -82,7 +96,7 @@ object Guard {
         val prot = protectedPackages(c)
         return launchable(c).filter { a ->
             a.pkg !in prot &&
-                PROTECTED_PREFIX.none { a.pkg.startsWith(it) } &&
+                !isCore(a.pkg) &&
                 isUserApp(pm, a.pkg)
         }
     }

@@ -51,3 +51,11 @@ Jika label tombol di ROM-mu berbeda, tambahkan ke daftar di `AutoService.kt` (ba
 Layanan Aksesibilitas membaca semua jendela (dialog dan popup MIUI ikut) dan mencatat isi layar
 saat gagal. Ketuk **Salin diagnosa** (tab Bersihkan atau Latar belakang), lalu tempel hasilnya
 ke chat agar label tombol di ROM-mu bisa ditambahkan ke `AutoService.kt`.
+
+## Catatan versi ini
+- Daftar cache hanya menampilkan aplikasi >= 2 MB dan lebih besar dari sisa setelah dibersihkan,
+  jadi aplikasi yang sudah bersih tidak muncul lagi (muncul lagi hanya bila cache-nya tumbuh besar).
+- Force stop diverifikasi lewat status "berhenti" milik sistem; bila belum, diulang sekali.
+  Aplikasi yang tetap hidup dilaporkan. Kartu di layar Recent tidak berarti proses masih jalan.
+- Chrome dan Play Store kini ikut dihentikan; jam/kalender, SMS default, dialer, keyboard, launcher,
+  dan layanan inti MIUI/Google selalu dilindungi (agar alarm dan pesan tidak hilang).

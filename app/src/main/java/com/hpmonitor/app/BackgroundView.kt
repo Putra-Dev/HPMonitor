@@ -7,6 +7,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -24,10 +26,12 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
 
     private class Item(val app: AppItem, val row: AppRow, val cb: CheckBox)
 
+    private val ui = Handler(Looper.getMainLooper())
     private val apps = Guard.candidates(act)
     private val checked = HashSet<String>(Prefs.whitelist(act))
     private val items = ArrayList<Item>()
     private val tvCount = Ui.text(act, "", 12f, Ui.MUTED)
+    private val tvStatus = Ui.text(act, "", 12f, Ui.ACCENT)
     private val listBox = LinearLayout(act)
 
     init {
@@ -70,7 +74,8 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
         now.addView(
             Ui.text(
                 act,
-                "Tutup semua aplikasi di luar daftar izin. Dengan Aksesibilitas aktif, aplikasi di-force-stop sampai kamu membukanya lagi.",
+                "Force stop semua aplikasi di luar daftar izin, lalu diperiksa apakah benar-benar berhenti. " +
+                    "Force stop juga membatalkan alarm/pengingat aplikasi itu, jadi centang aplikasi jam atau alarm.",
                 12f, Ui.MUTED
             )
         )
@@ -82,6 +87,16 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
             )
         )
         now.addView(Ui.space(act, 10))
+        now.addView(tvStatus)
+        now.addView(Ui.space(act, 6))
+        now.addView(
+            Ui.row(
+                act,
+                Ui.ghostButton(act, "Periksa status") { tvStatus.text = statusText() },
+                Ui.ghostButton(act, "Salin diagnosa") { Guard.copyReport(act) }
+            )
+        )
+        now.addView(Ui.space(act, 6))
         now.addView(
             Ui.row(
                 act,
@@ -93,12 +108,12 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
             )
         )
         now.addView(Ui.space(act, 6))
-        now.addView(Ui.row(act, Ui.ghostButton(act, "Salin diagnosa") { Guard.copyReport(act) }))
-        now.addView(Ui.space(act, 6))
         now.addView(
             Ui.text(
                 act,
-                "ADB: kunci permanen lewat PC (batasi aktivitas latar belakang). Izin MIUI: aktifkan pop-up latar belakang.",
+                "Kartu di layar Recent tetap tampil setelah force stop; itu hanya gambar tugas, bukan proses. " +
+                    "\"Hidup lagi\" berarti sistem/MIUI menjalankannya ulang (matikan Mulai otomatis di Keamanan > Izin, " +
+                    "atau kunci permanen lewat ADB).",
                 11f, Ui.MUTED
             )
         )
@@ -155,7 +170,7 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
     }
 
     override fun onShow() {
-        // tidak ada yang perlu disegarkan; daftar dimuat saat dibuat
+        if (tvStatus.text.isEmpty()) tvStatus.text = statusText()
     }
 
     private fun toggle(pkg: String, cb: CheckBox) {
@@ -182,6 +197,25 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
         Toast.makeText(act, s, Toast.LENGTH_LONG).show()
     }
 
+    /**
+     * Status = apakah sistem mencatat aplikasi masih "berhenti" sejak force stop.
+     * Bila tidak, aplikasi itu sudah dijalankan lagi (oleh pengguna, sistem, atau MIUI).
+     */
+    private fun statusText(): String {
+        val pm = act.packageManager
+        val t = Guard.targets(act)
+        if (t.isEmpty()) return "Tidak ada aplikasi target."
+        val names = apps.associate { it.pkg to it.label }
+        val awake = t.filter { !Guard.isStopped(pm, it) }
+        var s = "Berhenti penuh: ${t.size - awake.size} dari ${t.size} aplikasi."
+        if (awake.isNotEmpty()) {
+            s += "\nBelum berhenti / hidup lagi: " +
+                awake.take(6).joinToString(", ") { names[it] ?: it } +
+                (if (awake.size > 6) " +${awake.size - 6} lagi" else "")
+        }
+        return s
+    }
+
     private fun stopNow() {
         fun go() {
             val n = Guard.sweep(act)
@@ -189,8 +223,21 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
             if (AutoService.isEnabled(act) && svc != null) {
                 val t = Guard.targets(act, true)
                 if (t.isEmpty()) {
+                    tvStatus.text = statusText()
                     toast("Semua aplikasi target sudah berhenti.")
                 } else {
+                    tvStatus.text = "Menghentikan ${t.size} aplikasi..."
+                    AutoService.onFinish = { _, _ ->
+                        AutoService.onFinish = null
+                        ui.postDelayed({
+                            var s = statusText()
+                            val alive = AutoService.lastAlive
+                            if (alive.isNotEmpty()) {
+                                s += "\nTetap aktif setelah force stop: " + alive.take(6).joinToString(", ")
+                            }
+                            tvStatus.text = s
+                        }, 1500)
+                    }
                     svc.run(AutoService.Mode.STOP, t)
                 }
             } else {

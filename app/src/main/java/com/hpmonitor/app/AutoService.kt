@@ -1,6 +1,9 @@
 package com.hpmonitor.app
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -25,13 +28,12 @@ import android.widget.Toast
 
 /**
  * Otomatisasi Info Aplikasi lewat Aksesibilitas, dua mode:
- *  - STOP  : tekan "Force stop" lalu konfirmasi OK.
- *  - CACHE : tekan "Hapus cache" (lewat Penyimpanan / menu Hapus data bila perlu).
+ *  - STOP  : tekan "Force stop" + OK, lalu VERIFIKASI status berhenti (ulang sekali bila belum).
+ *  - CACHE : Penyimpanan > Hapus data (hanya membuka menu) > Hapus cache.
  *
  * Mesin memakai polling 200 ms, membaca SEMUA jendela aplikasi (dialog dan popup MIUI ikut),
- * memastikan halaman milik aplikasi yang benar sebelum menekan apa pun, dan mencatat isi layar
- * saat gagal (tombol "Salin diagnosa"). Tidak pernah menekan "Hapus data".
- * Jika label tombol di ROM-mu berbeda, tambahkan ke daftar di companion object.
+ * memastikan halaman milik aplikasi yang benar, dan mencatat hasil tiap aplikasi
+ * (tombol "Salin diagnosa"). Tidak pernah menekan "Hapus data".
  */
 class AutoService : AccessibilityService() {
 
@@ -47,9 +49,13 @@ class AutoService : AccessibilityService() {
         @Volatile
         var onFinish: ((Int, Int) -> Unit)? = null
 
-        /** Catatan isi layar saat gagal; disalin lewat tombol "Salin diagnosa". */
+        /** Catatan hasil dan isi layar saat gagal; disalin lewat tombol "Salin diagnosa". */
         @Volatile
         var report: String = ""
+
+        /** Aplikasi yang tetap aktif walau sudah di-force-stop pada proses terakhir. */
+        @Volatile
+        var lastAlive: List<String> = emptyList()
 
         private const val PAGE_TIMEOUT = 6000L
         private const val STEP_TIMEOUT = 3500L
@@ -88,12 +94,19 @@ class AutoService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val queue = ArrayDeque<String>()
     private val rep = StringBuilder()
+    private val retried = HashSet<String>()
+    private val aliveNow = ArrayList<String>()
+    private var hint: Map<String, Long> = emptyMap()
+    private var freed = 0L
+    private var shownFreed = 0f
+    private var freedAnim: ValueAnimator? = null
+    private var memStart = 0L
     private var mode = Mode.STOP
     private var running = false
     private var cur: String? = null
     private var curLabel = ""
     private var note = ""
-    private var phase = 0 // 1 cari tombol, 2 konfirmasi / tunggu tombol cache, 3 jeda singkat
+    private var phase = 0 // 1 cari tombol, 2 konfirmasi / tunggu tombol cache, 3 jeda + verifikasi
     private var phaseAt = 0L
     private var pkgAt = 0L
     private var opened = 0
@@ -109,6 +122,7 @@ class AutoService : AccessibilityService() {
     private var overlay: View? = null
     private var overlaySub: TextView? = null
     private var overlayBar: ProgressBar? = null
+    private var overlayFreed: TextView? = null
 
     private val tick = object : Runnable {
         override fun run() {
@@ -123,7 +137,7 @@ class AutoService : AccessibilityService() {
 
     // ---------- kontrol ----------
 
-    fun run(m: Mode, pkgs: List<String>) {
+    fun run(m: Mode, pkgs: List<String>, hints: Map<String, Long> = emptyMap()) {
         handler.removeCallbacks(tick)
         if (pkgs.isEmpty()) {
             onFinish?.invoke(0, 0)
@@ -136,6 +150,13 @@ class AutoService : AccessibilityService() {
         done = 0
         skipped = 0
         failStreak = 0
+        hint = hints
+        freed = 0L
+        shownFreed = 0f
+        retried.clear()
+        aliveNow.clear()
+        lastAlive = emptyList()
+        memStart = availMem()
         rep.setLength(0)
         rep.append("Mode: ").append(m).append("  |  ").append(Build.MODEL)
             .append("  |  Android ").append(Build.VERSION.RELEASE).append('\n')
@@ -146,27 +167,56 @@ class AutoService : AccessibilityService() {
         handler.postDelayed(tick, 200)
     }
 
+    private fun availMem(): Long {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        return mi.availMem
+    }
+
     private fun stopEngine() {
         running = false
         handler.removeCallbacks(tick)
+        freedAnim?.cancel()
+        freedAnim = null
         removeOverlay()
     }
 
     private fun cancelByUser() {
         stopEngine()
+        publishReport()
         bringToFront()
         onFinish?.invoke(done, total)
     }
 
+    private fun publishReport() {
+        rep.append("\nRingkasan: berhasil=").append(done)
+            .append(", dilewati=").append(skipped)
+            .append(", total=").append(total).append('\n')
+        if (aliveNow.isNotEmpty()) {
+            rep.append("Masih aktif setelah force stop: ").append(aliveNow.joinToString(", ")).append('\n')
+        }
+        report = rep.toString()
+        lastAlive = ArrayList(aliveNow)
+    }
+
     private fun finish() {
         stopEngine()
-        Toast.makeText(this, "Selesai: $done dari $total aplikasi", Toast.LENGTH_LONG).show()
+        publishReport()
+        var msg = "Selesai: $done dari $total aplikasi"
+        if (mode == Mode.STOP) {
+            val gain = (availMem() - memStart) / (1024L * 1024L)
+            if (gain > 20L) msg += "  •  RAM kosong +$gain MB"
+            if (aliveNow.isNotEmpty()) msg += "  •  aktif lagi: " + aliveNow.take(3).joinToString(", ")
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         bringToFront()
         onFinish?.invoke(done, total)
     }
 
     private fun abort(msg: String) {
         stopEngine()
+        publishReport()
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         bringToFront()
         onFinish?.invoke(done, total)
@@ -190,6 +240,11 @@ class AutoService : AccessibilityService() {
         p
     }
 
+    private fun setBar(target: Int) {
+        val b = overlayBar ?: return
+        ObjectAnimator.ofInt(b, "progress", b.progress, target).setDuration(300).start()
+    }
+
     private fun advance() {
         val p = queue.removeFirstOrNull()
         if (p == null) {
@@ -208,7 +263,7 @@ class AutoService : AccessibilityService() {
         val n = done + skipped
         onProgress?.invoke(n, total, curLabel)
         overlaySub?.text = "${n + 1} dari $total  •  $curLabel"
-        overlayBar?.progress = if (total > 0) n * 100 / total else 0
+        setBar(if (total > 0) n * 100 / total else 0)
         open(p)
     }
 
@@ -233,7 +288,13 @@ class AutoService : AccessibilityService() {
         }
     }
 
-    private fun completeNow() {
+    private fun completeNow(why: String) {
+        val p = cur ?: ""
+        rep.append("OK    ").append(p).append(" : ").append(why).append('\n')
+        if (mode == Mode.CACHE && why != "cache kosong") {
+            freed += hint[p] ?: 0L
+            animateFreed()
+        }
         done++
         failStreak = 0
         advance()
@@ -248,6 +309,23 @@ class AutoService : AccessibilityService() {
             return
         }
         advance()
+    }
+
+    private fun animateFreed() {
+        val tv = overlayFreed ?: return
+        freedAnim?.cancel()
+        val a = ValueAnimator.ofFloat(shownFreed, freed.toFloat())
+        a.duration = 600
+        a.addUpdateListener { anim ->
+            val v = anim.animatedValue as Float
+            shownFreed = v
+            tv.text = Fmt.bytes(v.toLong())
+        }
+        freedAnim = a
+        a.start()
+        tv.animate().scaleX(1.1f).scaleY(1.1f).setDuration(120).withEndAction {
+            tv.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+        }.start()
     }
 
     // ---------- membaca layar ----------
@@ -351,7 +429,23 @@ class AutoService : AccessibilityService() {
                 confirmedCache = true
                 phaseAt = now
             }
-            if (now - phaseAt >= 500L) completeNow()
+            if (now - phaseAt >= 500L) {
+                if (mode == Mode.STOP && !Guard.isStopped(packageManager, p)) {
+                    // Force stop sudah ditekan tapi sistem belum mencatat aplikasi berhenti
+                    if (retried.add(p)) {
+                        rep.append("ULANG  ").append(p).append(" : belum berstatus berhenti\n")
+                        queue.addFirst(p)
+                        advance()
+                    } else {
+                        rep.append("AKTIF  ").append(p).append(" : tetap hidup setelah force stop\n")
+                        aliveNow.add(curLabel)
+                        skipped++
+                        advance()
+                    }
+                } else {
+                    completeNow(if (mode == Mode.STOP) "berhenti (terverifikasi)" else "hapus cache ditekan")
+                }
+            }
             return
         }
 
@@ -390,7 +484,7 @@ class AutoService : AccessibilityService() {
                     false
                 } else if (!t.isEnabled) {
                     // tombol nonaktif = aplikasi sudah berhenti
-                    completeNow()
+                    completeNow("sudah berhenti (tombol nonaktif)")
                     true
                 } else if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     phase = 2
@@ -428,7 +522,8 @@ class AutoService : AccessibilityService() {
             val hit = each(rts, label) { n ->
                 val t = clickable(n)
                 if (t != null && !t.isEnabled) {
-                    completeNow()
+                    phase = 3
+                    phaseAt = now
                     true
                 } else {
                     false
@@ -443,7 +538,7 @@ class AutoService : AccessibilityService() {
         val t = clickable(n) ?: return false
         if (!t.isEnabled) {
             // tombol nonaktif = cache sudah kosong
-            completeNow()
+            completeNow("cache kosong")
             return true
         }
         if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
@@ -570,16 +665,27 @@ class AutoService : AccessibilityService() {
 
             val t = Ui.text(this, title, 20f, Ui.TEXT, true)
             t.gravity = Gravity.CENTER
-            val hint = Ui.text(this, "Jangan sentuh layar sampai selesai.", 13f, Ui.MUTED)
-            hint.gravity = Gravity.CENTER
+            val hintTv = Ui.text(this, "Jangan sentuh layar sampai selesai.", 13f, Ui.MUTED)
+            hintTv.gravity = Gravity.CENTER
+            root.addView(t)
+            root.addView(hintTv)
+
+            if (mode == Mode.CACHE) {
+                val label = Ui.text(this, "Terbebas", 12f, Ui.MUTED)
+                label.gravity = Gravity.CENTER
+                val fr = Ui.text(this, "0 B", 38f, Ui.GOOD, true)
+                fr.gravity = Gravity.CENTER
+                root.addView(Ui.space(this, 20))
+                root.addView(label)
+                root.addView(fr)
+                overlayFreed = fr
+            }
+
             val s = Ui.text(this, "", 14f, Ui.TEXT)
             s.gravity = Gravity.CENTER
             val b = Ui.bar(this)
             val cancel = Ui.ghostButton(this, "Batal") { cancelByUser() }
-
-            root.addView(t)
-            root.addView(hint)
-            root.addView(Ui.space(this, 24))
+            root.addView(Ui.space(this, 20))
             root.addView(s)
             root.addView(Ui.space(this, 12))
             root.addView(b)
@@ -602,6 +708,7 @@ class AutoService : AccessibilityService() {
             overlay = null
             overlaySub = null
             overlayBar = null
+            overlayFreed = null
         }
     }
 
@@ -614,6 +721,7 @@ class AutoService : AccessibilityService() {
         overlay = null
         overlaySub = null
         overlayBar = null
+        overlayFreed = null
     }
 
     // ---------- siklus hidup ----------

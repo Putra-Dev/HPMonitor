@@ -17,6 +17,12 @@ object CacheTools {
     /** Aplikasi dengan cache internal di bawah ini dilewati (tidak sepadan dengan waktunya). */
     const val MIN_BYTES = 2L * 1024 * 1024
 
+    /** Hanya aplikasi dengan cache yang berarti dan lebih besar dari sisa setelah dibersihkan. */
+    fun visible(c: Context, rows: List<Row>): List<Row> {
+        val base = Prefs.cleared(c)
+        return rows.filter { it.cache >= MIN_BYTES && it.cache > (base[it.pkg] ?: 0L) + MIN_BYTES }
+    }
+
     fun hasStorage(c: Context): Boolean =
         c.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 

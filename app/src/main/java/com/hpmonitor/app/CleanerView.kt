@@ -1,6 +1,8 @@
 package com.hpmonitor.app
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Intent
 import android.os.Build
@@ -10,6 +12,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -20,6 +23,9 @@ class CleanerView(private val act: Activity) : ScrollView(act), Page {
 
     private val ui = Handler(Looper.getMainLooper())
     private var busy = false
+    private var shownTotal = 0L
+    private var token = 0
+    private val rowViews = ArrayList<Pair<String, View>>()
 
     private val tvBig = Ui.text(act, "-", 30f, Ui.TEXT, true)
     private val tvSub = Ui.text(act, "Memindai...", 13f, Ui.MUTED)
@@ -127,9 +133,63 @@ class CleanerView(private val act: Activity) : ScrollView(act), Page {
         }
     }
 
+    // ---------- animasi ----------
+
+    private fun animateBar(to: Int) {
+        ObjectAnimator.ofInt(bar, "progress", bar.progress, to).setDuration(300).start()
+    }
+
+    private fun showTotal(t: Long) {
+        if (t < CacheTools.MIN_BYTES) {
+            tvBig.text = "Bersih ✓"
+            tvBig.setTextColor(Ui.GOOD)
+        } else {
+            tvBig.text = Fmt.bytes(t)
+            tvBig.setTextColor(Ui.TEXT)
+        }
+    }
+
+    /** Angka menghitung turun lalu "berdenyut" sekali. */
+    private fun animateTotal(from: Long, to: Long) {
+        val a = ValueAnimator.ofFloat(from.toFloat(), to.toFloat())
+        a.duration = 900
+        a.interpolator = DecelerateInterpolator()
+        a.addUpdateListener { anim ->
+            tvBig.text = Fmt.bytes((anim.animatedValue as Float).toLong())
+        }
+        a.start()
+        ui.postDelayed({
+            showTotal(to)
+            tvBig.animate().scaleX(1.12f).scaleY(1.12f).setDuration(140).withEndAction {
+                tvBig.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+            }.start()
+        }, 940)
+    }
+
+    /** Baris bergeser keluar sambil memudar, lalu menciut dan dilepas. */
+    private fun removeRow(v: View, delay: Long) {
+        v.animate()
+            .alpha(0f)
+            .translationX(v.width * 0.4f)
+            .setStartDelay(delay)
+            .setDuration(260)
+            .withEndAction {
+                val a = ValueAnimator.ofInt(v.height, 0)
+                a.duration = 200
+                a.addUpdateListener { anim ->
+                    val lp = v.layoutParams
+                    lp.height = anim.animatedValue as Int
+                    v.layoutParams = lp
+                }
+                a.start()
+                ui.postDelayed({ listBox.removeView(v) }, 220)
+            }
+            .start()
+    }
+
     // ---------- pemindaian ----------
 
-    private fun scan() {
+    private fun scan(animate: Boolean = false) {
         Thread {
             val ext = if (CacheTools.hasStorage(act)) {
                 (CacheTools.externalDirs() + CacheTools.thumbDirs()).sumOf { CacheTools.size(it) }
@@ -139,27 +199,63 @@ class CleanerView(private val act: Activity) : ScrollView(act), Page {
             val extOk = CacheTools.externalReadable()
             val usage = CacheTools.hasUsage(act)
             val rows = if (usage) CacheTools.appCaches(act) else emptyList<CacheTools.Row>()
-            ui.post { render(ext, rows, usage, extOk) }
+            ui.post { render(ext, rows, usage, extOk, animate) }
         }.start()
     }
 
-    private fun render(ext: Long, rows: List<CacheTools.Row>, usage: Boolean, extOk: Boolean) {
-        val internal = rows.sumOf { it.cache }
-        tvBig.text = Fmt.bytes(ext + internal)
+    private fun render(
+        ext: Long,
+        all: List<CacheTools.Row>,
+        usage: Boolean,
+        extOk: Boolean,
+        animate: Boolean
+    ) {
+        val vis = CacheTools.visible(act, all)
+        val internal = vis.sumOf { it.cache }
+        val total = ext + internal
         tvSub.text = "Eksternal ${Fmt.bytes(ext)}" +
             (if (extOk) "" else " (folder tidak terbaca)") +
             "  •  Internal " +
             (if (usage) Fmt.bytes(internal) else "butuh Usage Access")
 
+        val top = vis.take(15)
+        if (animate && shownTotal > total) {
+            animateTotal(shownTotal, total)
+            val keep = top.map { it.pkg }.toSet()
+            var n = 0
+            for ((pkg, v) in rowViews) {
+                if (pkg !in keep) {
+                    removeRow(v, n * 90L)
+                    n++
+                }
+            }
+            val tok = ++token
+            ui.postDelayed({ if (tok == token) rebuildRows(top) }, n * 90L + 700L)
+        } else {
+            token++
+            showTotal(total)
+            rebuildRows(top)
+        }
+        shownTotal = total
+    }
+
+    private fun rebuildRows(top: List<CacheTools.Row>) {
         listBox.removeAllViews()
+        rowViews.clear()
+        if (top.isEmpty()) {
+            val t = Ui.text(act, "Tidak ada aplikasi dengan cache besar.", 13f, Ui.MUTED)
+            t.setPadding(Ui.dp(act, 12), Ui.dp(act, 8), Ui.dp(act, 12), Ui.dp(act, 8))
+            listBox.addView(t)
+        }
         val icons = ArrayList<Pair<String, ImageView>>()
-        for (r in rows.filter { it.cache > 0 }.take(15)) {
+        for (r in top) {
             val size = Ui.text(act, Fmt.bytes(r.cache), 13f, Ui.ACCENT, true)
             val row = AppRow(act, size)
             row.title.text = r.label
             row.sub.text = r.pkg
             row.setOnClickListener { Guard.openDetails(act, r.pkg) }
             listBox.addView(row)
+            rowViews.add(Pair(r.pkg, row))
             icons.add(Pair(r.pkg, row.icon))
         }
         Ui.loadIcons(act, icons)
@@ -178,6 +274,9 @@ class CleanerView(private val act: Activity) : ScrollView(act), Page {
         btn.isEnabled = false
         btn.text = "Membersihkan..."
         tvStatus.text = "Menghapus cache eksternal..."
+        bar.progress = 0
+        bar.visibility = View.VISIBLE
+        animateBar(25)
         Thread {
             val freed = CacheTools.deleteContents(
                 CacheTools.externalDirs() + CacheTools.thumbDirs() + CacheTools.ownDirs(act)
@@ -191,6 +290,16 @@ class CleanerView(private val act: Activity) : ScrollView(act), Page {
                 .take(30)
             ui.post { phase2(freed, before, targets, usage) }
         }.start()
+    }
+
+    private fun saveBaselines(targets: List<CacheTools.Row>, after: List<CacheTools.Row>) {
+        val base = HashMap<String, Long>(Prefs.cleared(act))
+        val now = after.associate { it.pkg to it.cache }
+        for (t in targets) {
+            val a = now[t.pkg] ?: continue
+            if (a < t.cache / 2) base[t.pkg] = a else base.remove(t.pkg)
+        }
+        Prefs.setCleared(act, base)
     }
 
     private fun phase2(
@@ -213,11 +322,9 @@ class CleanerView(private val act: Activity) : ScrollView(act), Page {
             return
         }
         tvStatus.text = "Membersihkan cache aplikasi..."
-        bar.progress = 0
-        bar.visibility = View.VISIBLE
         AutoService.onProgress = { d, t, name ->
             tvStatus.text = "Membersihkan cache ($d/$t) $name"
-            bar.progress = if (t > 0) d * 100 / t else 0
+            animateBar(25 + (if (t > 0) d * 75 / t else 0))
         }
         AutoService.onFinish = { d, _ ->
             if (d == 0) {
@@ -229,24 +336,33 @@ class CleanerView(private val act: Activity) : ScrollView(act), Page {
                 }
             } else {
                 Thread {
-                    val after = CacheTools.appCaches(act).sumOf { it.cache }
-                    val freedInt = if (before > after) before - after else 0L
+                    // beri waktu sistem memperbarui ukuran cache
+                    Thread.sleep(1200)
+                    val after = CacheTools.appCaches(act)
+                    saveBaselines(targets, after)
+                    val afterTotal = after.sumOf { it.cache }
+                    val freedInt = if (before > afterTotal) before - afterTotal else 0L
                     ui.post { finishRun("Selesai. Terbebas ±${Fmt.bytes(freedExt + freedInt)}.") }
                 }.start()
             }
         }
-        svc.run(AutoService.Mode.CACHE, targets.map { it.pkg })
+        svc.run(
+            AutoService.Mode.CACHE,
+            targets.map { it.pkg },
+            targets.associate { it.pkg to it.cache }
+        )
     }
 
     private fun finishRun(msg: String) {
         busy = false
         btn.isEnabled = true
         btn.text = "Bersihkan sekarang"
-        bar.visibility = View.GONE
+        animateBar(100)
+        ui.postDelayed({ bar.visibility = View.GONE }, 500)
         tvStatus.text = msg
         AutoService.onProgress = null
         AutoService.onFinish = null
         buildSetup()
-        scan()
+        scan(true)
     }
 }
