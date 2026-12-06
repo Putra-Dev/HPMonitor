@@ -67,6 +67,9 @@ class AutoService : AccessibilityService() {
             "clear cache", "hapus cache", "kosongkan cache", "bersihkan cache", "hapus tembolok"
         )
 
+        // Tombol yang hanya MEMBUKA menu popup berisi "Hapus cache" (cocok persis)
+        private val DATA_LABELS = listOf("hapus data", "clear data")
+
         // Hanya untuk berpindah ke halaman/menu yang berisi tombol cache (cocok persis)
         private val NAV_LABELS = listOf(
             "storage & cache", "penyimpanan & cache", "penyimpanan dan cache",
@@ -95,7 +98,9 @@ class AutoService : AccessibilityService() {
     private var pkgAt = 0L
     private var opened = 0
     private var pageReady = false
-    private var navClicked = false
+    private var navCount = 0
+    private var lastNav = ""
+    private var confirmedCache = false
     private var total = 0
     private var done = 0
     private var skipped = 0
@@ -193,7 +198,9 @@ class AutoService : AccessibilityService() {
         }
         cur = p
         curLabel = labelOf(p)
-        navClicked = false
+        navCount = 0
+        lastNav = ""
+        confirmedCache = false
         pageReady = false
         note = ""
         opened = 0
@@ -321,7 +328,7 @@ class AutoService : AccessibilityService() {
         if (rep.length > 24000) return
         rep.append("\n=== GAGAL: ").append(p)
             .append(" | fase=").append(phase)
-            .append(" | navKlik=").append(navClicked)
+            .append(" | nav=").append(navCount)
             .append(" | halamanSiap=").append(pageReady).append('\n')
         if (note.isNotEmpty()) rep.append("Catatan: ").append(note).append('\n')
         val rts = roots()
@@ -340,7 +347,11 @@ class AutoService : AccessibilityService() {
         val now = SystemClock.uptimeMillis()
 
         if (phase == 3) {
-            if (now - phaseAt >= 400L) completeNow()
+            if (mode == Mode.CACHE && !confirmedCache && tryConfirmCache()) {
+                confirmedCache = true
+                phaseAt = now
+            }
+            if (now - phaseAt >= 500L) completeNow()
             return
         }
 
@@ -447,7 +458,7 @@ class AutoService : AccessibilityService() {
         val t = clickable(n) ?: return false
         if (!t.isEnabled) return false
         if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            navClicked = true
+            navCount++
             phase = 2
             phaseAt = now
             return true
@@ -456,7 +467,7 @@ class AutoService : AccessibilityService() {
     }
 
     private fun findCache(rts: List<AccessibilityNodeInfo>, now: Long) {
-        // 1) tombol "Hapus cache"
+        // 1) tombol "Hapus cache" (juga di menu popup setelah menekan Hapus data)
         for (label in CACHE_LABELS) {
             val hit = each(rts, label) { n ->
                 val txt = nodeLabel(n).lowercase()
@@ -464,26 +475,84 @@ class AutoService : AccessibilityService() {
             }
             if (hit) return
         }
-        if (navClicked || phase != 1) {
+
+        if (navCount >= 2) {
             note = "Tombol Hapus cache tidak ditemukan."
             return
         }
+
+        if (navCount == 1) {
+            // Sudah di halaman Penyimpanan: tekan "Hapus data" hanya untuk membuka menu popup.
+            // Jangan ditekan lagi jika langkah sebelumnya sudah menekannya (popup mungkin masih muncul).
+            if (lastNav in DATA_LABELS) {
+                note = "Menu Hapus data terbuka tapi tombol Hapus cache tidak ditemukan."
+                return
+            }
+            for (label in DATA_LABELS) {
+                val hit = each(rts, label) { n ->
+                    if (!nodeLabel(n).equals(label, ignoreCase = true)) {
+                        false
+                    } else {
+                        lastNav = label
+                        tapNav(n, now)
+                    }
+                }
+                if (hit) return
+            }
+            note = "Tombol Hapus data tidak ditemukan di halaman Penyimpanan."
+            return
+        }
+
+        // navCount == 0
         // 2) baris yang memuat kata cache (mis. "Penyimpanan & cache"): hanya berpindah halaman
         for (word in listOf("cache", "tembolok")) {
             val hit = each(rts, word) { n ->
                 val txt = nodeLabel(n).lowercase()
-                if (txt.length > 40 || txt.contains("data")) false else tapNav(n, now)
+                if (txt.length > 40 || txt.contains("data")) {
+                    false
+                } else {
+                    lastNav = word
+                    tapNav(n, now)
+                }
             }
             if (hit) return
         }
-        // 3) menu Penyimpanan / Hapus data (hanya membuka menu, tidak menghapus apa pun)
+        // 3) menu Penyimpanan / Hapus data (hanya membuka halaman atau menu, tidak menghapus apa pun)
         for (label in NAV_LABELS) {
             val hit = each(rts, label) { n ->
-                if (!nodeLabel(n).equals(label, ignoreCase = true)) false else tapNav(n, now)
+                if (!nodeLabel(n).equals(label, ignoreCase = true)) {
+                    false
+                } else {
+                    lastNav = label
+                    tapNav(n, now)
+                }
             }
             if (hit) return
         }
         note = "Menu Penyimpanan / Hapus data tidak ditemukan."
+    }
+
+    /**
+     * Setelah "Hapus cache" ditekan, sebagian ROM menampilkan dialog konfirmasi.
+     * Hanya ditekan bila dialog itu memuat kata "cache" (tidak pernah untuk dialog hapus data).
+     */
+    private fun tryConfirmCache(): Boolean {
+        for (r in roots()) {
+            val one = listOf(r)
+            if (!hasText(one, "cache")) continue
+            for (label in OK_LABELS) {
+                val hit = each(one, label) { n ->
+                    if (!nodeLabel(n).equals(label, ignoreCase = true)) {
+                        false
+                    } else {
+                        val t = clickable(n)
+                        t != null && t.isEnabled && t.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    }
+                }
+                if (hit) return true
+            }
+        }
+        return false
     }
 
     // ---------- layar progres (overlay aksesibilitas) ----------
