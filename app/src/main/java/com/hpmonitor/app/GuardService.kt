@@ -22,7 +22,6 @@ class GuardService : Service() {
     companion object {
         const val ACTION_SWEEP = "com.hpmonitor.app.SWEEP"
         private const val CHANNEL = "guard"
-        private const val INTERVAL = 10 * 60 * 1000L
 
         fun start(c: Context) {
             c.startForegroundService(Intent(c, GuardService::class.java))
@@ -66,11 +65,13 @@ class GuardService : Service() {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
+    private fun intervalMs(): Long = Prefs.intervalMin(this).toLong() * 60000L
+
     private fun schedule() {
         val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        am.setAndAllowWhileIdle(
+        am.setExactAndAllowWhileIdle(
             AlarmManager.ELAPSED_REALTIME_WAKEUP,
-            SystemClock.elapsedRealtime() + INTERVAL,
+            SystemClock.elapsedRealtime() + intervalMs(),
             alarmIntent()
         )
     }
@@ -110,7 +111,10 @@ class GuardService : Service() {
         handler.postDelayed(tick, 5000)
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        schedule() // jadwal ulang bila interval diubah
+        return START_STICKY
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 

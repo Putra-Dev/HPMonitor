@@ -2,6 +2,9 @@ package com.hpmonitor.app
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.admin.DevicePolicyManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -26,6 +29,9 @@ object Guard {
         "com.xiaomi.",
         "com.mediatek"
     )
+
+    /** Selalu hidup lagi walau di-force-stop; tidak ada gunanya dicoba. */
+    private val STUBBORN = setOf("com.google.android.googlequicksearchbox")
 
     /** Pengecualian dari awalan com.android. (aplikasi biasa yang boleh dihentikan). */
     private val CORE_EXCEPTIONS = setOf("com.android.chrome", "com.android.vending")
@@ -106,8 +112,14 @@ object Guard {
         val allow = Prefs.whitelist(c)
         val pm = c.packageManager
         return candidates(c).map { it.pkg }.filter { p ->
-            p !in allow && !(skipStopped && isStopped(pm, p))
+            p !in allow && p !in STUBBORN && !(skipStopped && isStopped(pm, p))
         }
+    }
+
+    /** Nama aplikasi yang kartunya boleh dibuang dari layar Recent (di luar daftar izin). */
+    fun recentsLabels(c: Context): List<String> {
+        val allow = Prefs.whitelist(c)
+        return candidates(c).filter { it.pkg !in allow }.map { it.label }
     }
 
     fun cacheSafe(c: Context, p: String): Boolean = p != c.packageName && p !in CACHE_SKIP
@@ -128,6 +140,45 @@ object Guard {
             sb.append("adb shell cmd appops set $p RUN_IN_BACKGROUND ignore\n")
         }
         return sb.toString()
+    }
+
+    /**
+     * Aplikasi yang tombol Force stop-nya bisa nonaktif walau mungkin masih berjalan: paket -> alasan.
+     * Admin perangkat tidak bisa di-force-stop; layanan foreground terdeteksi dari log UsageStats (7 hari).
+     */
+    fun blockReasons(c: Context): Map<String, String> {
+        val out = HashMap<String, String>()
+        try {
+            val dpm = c.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            dpm.activeAdmins?.forEach { out[it.packageName] = "admin perangkat" }
+        } catch (e: Exception) {
+        }
+        try {
+            if (CacheTools.hasUsage(c)) {
+                val usm = c.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+                val end = System.currentTimeMillis()
+                val ev = usm.queryEvents(end - 7L * 24L * 3600L * 1000L, end)
+                val last = HashMap<String, Int>()
+                val e = UsageEvents.Event()
+                while (ev != null && ev.hasNextEvent()) {
+                    ev.getNextEvent(e)
+                    val t = e.eventType
+                    if (t == UsageEvents.Event.FOREGROUND_SERVICE_START ||
+                        t == UsageEvents.Event.FOREGROUND_SERVICE_STOP
+                    ) {
+                        val pk = e.packageName ?: continue
+                        last[pk] = t
+                    }
+                }
+                for ((k, v) in last) {
+                    if (v == UsageEvents.Event.FOREGROUND_SERVICE_START && k !in out) {
+                        out[k] = "kemungkinan layanan foreground aktif"
+                    }
+                }
+            }
+        } catch (e: Exception) {
+        }
+        return out
     }
 
     fun openDetails(act: Activity, pkg: String) {

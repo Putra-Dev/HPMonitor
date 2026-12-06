@@ -1,6 +1,7 @@
 package com.hpmonitor.app
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.ActivityManager
@@ -8,7 +9,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -57,6 +60,10 @@ class AutoService : AccessibilityService() {
         @Volatile
         var lastAlive: List<String> = emptyList()
 
+        /** Aplikasi dengan tombol Force stop nonaktif yang mungkin masih berjalan (beserta alasannya). */
+        @Volatile
+        var lastLocked: List<String> = emptyList()
+
         private const val PAGE_TIMEOUT = 6000L
         private const val STEP_TIMEOUT = 3500L
 
@@ -96,6 +103,8 @@ class AutoService : AccessibilityService() {
     private val rep = StringBuilder()
     private val retried = HashSet<String>()
     private val aliveNow = ArrayList<String>()
+    private val lockedNow = ArrayList<String>()
+    private var blockers: Map<String, String> = emptyMap()
     private var hint: Map<String, Long> = emptyMap()
     private var freed = 0L
     private var shownFreed = 0f
@@ -119,6 +128,15 @@ class AutoService : AccessibilityService() {
     private var skipped = 0
     private var failStreak = 0
 
+    // tahap Recent (buang kartu aplikasi)
+    private var stage = 0 // 0 = per aplikasi, 1 = layar Recent
+    private var recLabels: List<String> = emptyList()
+    private var recAt = 0L
+    private var recGestureAt = 0L
+    private var recEmpty = 0
+    private var recDismissed = 0
+    private val recTries = HashMap<String, Int>()
+
     private var overlay: View? = null
     private var overlaySub: TextView? = null
     private var overlayBar: ProgressBar? = null
@@ -137,9 +155,14 @@ class AutoService : AccessibilityService() {
 
     // ---------- kontrol ----------
 
-    fun run(m: Mode, pkgs: List<String>, hints: Map<String, Long> = emptyMap()) {
+    fun run(
+        m: Mode,
+        pkgs: List<String>,
+        hints: Map<String, Long> = emptyMap(),
+        recents: List<String> = emptyList()
+    ) {
         handler.removeCallbacks(tick)
-        if (pkgs.isEmpty()) {
+        if (pkgs.isEmpty() && recents.isEmpty()) {
             onFinish?.invoke(0, 0)
             return
         }
@@ -151,11 +174,17 @@ class AutoService : AccessibilityService() {
         skipped = 0
         failStreak = 0
         hint = hints
+        recLabels = recents
+        stage = 0
+        recDismissed = 0
         freed = 0L
         shownFreed = 0f
         retried.clear()
         aliveNow.clear()
         lastAlive = emptyList()
+        lockedNow.clear()
+        lastLocked = emptyList()
+        blockers = if (m == Mode.STOP) Guard.blockReasons(this) else emptyMap()
         memStart = availMem()
         rep.setLength(0)
         rep.append("Mode: ").append(m).append("  |  ").append(Build.MODEL)
@@ -163,7 +192,7 @@ class AutoService : AccessibilityService() {
         report = ""
         running = true
         showOverlay(if (m == Mode.STOP) "Menghentikan aplikasi" else "Membersihkan cache")
-        advance()
+        if (queue.isEmpty()) beginRecents() else advance()
         handler.postDelayed(tick, 200)
     }
 
@@ -196,18 +225,29 @@ class AutoService : AccessibilityService() {
         if (aliveNow.isNotEmpty()) {
             rep.append("Masih aktif setelah force stop: ").append(aliveNow.joinToString(", ")).append('\n')
         }
+        if (lockedNow.isNotEmpty()) {
+            rep.append("Tombol Force stop nonaktif tapi mungkin masih berjalan: ")
+                .append(lockedNow.joinToString(", ")).append('\n')
+        }
         report = rep.toString()
         lastAlive = ArrayList(aliveNow)
+        lastLocked = ArrayList(lockedNow)
     }
 
     private fun finish() {
+        if (mode == Mode.STOP && stage == 0 && recLabels.isNotEmpty()) beginRecents() else finalFinish()
+    }
+
+    private fun finalFinish() {
         stopEngine()
         publishReport()
-        var msg = "Selesai: $done dari $total aplikasi"
+        var msg = if (total > 0) "Selesai: $done dari $total aplikasi" else "Selesai"
+        if (recLabels.isNotEmpty()) msg += "  •  Recent: $recDismissed kartu dibuang"
         if (mode == Mode.STOP) {
             val gain = (availMem() - memStart) / (1024L * 1024L)
             if (gain > 20L) msg += "  •  RAM kosong +$gain MB"
             if (aliveNow.isNotEmpty()) msg += "  •  aktif lagi: " + aliveNow.take(3).joinToString(", ")
+            if (lockedNow.isNotEmpty()) msg += "  •  terlindungi: " + lockedNow.size
         }
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         bringToFront()
@@ -421,8 +461,12 @@ class AutoService : AccessibilityService() {
     // ---------- satu langkah (dipanggil tiap 200 ms) ----------
 
     private fun step() {
-        val p = cur ?: return
         val now = SystemClock.uptimeMillis()
+        if (stage == 1) {
+            stepRecents(now)
+            return
+        }
+        val p = cur ?: return
 
         if (phase == 3) {
             if (mode == Mode.CACHE && !confirmedCache && tryConfirmCache()) {
@@ -483,8 +527,8 @@ class AutoService : AccessibilityService() {
                 if (t == null) {
                     false
                 } else if (!t.isEnabled) {
-                    // tombol nonaktif = aplikasi sudah berhenti
-                    completeNow("sudah berhenti (tombol nonaktif)")
+                    // tombol nonaktif = tidak berjalan, atau dilindungi sistem
+                    disabledStop()
                     true
                 } else if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     phase = 2
@@ -497,6 +541,29 @@ class AutoService : AccessibilityService() {
             if (hit) return
         }
         note = "Tombol Force stop tidak ditemukan."
+    }
+
+    /**
+     * Tombol Force stop nonaktif. Biasanya aplikasi memang tidak berjalan (MIUI mengabukannya),
+     * tapi admin perangkat / layanan foreground bisa tetap berjalan. Untuk itu matikan proses
+     * latar belakangnya dan laporkan sebagai "terlindungi".
+     */
+    private fun disabledStop() {
+        val p = cur ?: ""
+        val reason = blockers[p]
+        if (reason != null && !Guard.isStopped(packageManager, p)) {
+            try {
+                (getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).killBackgroundProcesses(p)
+            } catch (e: Exception) {
+            }
+            rep.append("TERKUNCI ").append(p).append(" : tombol nonaktif, ").append(reason).append('\n')
+            lockedNow.add("$curLabel ($reason)")
+            skipped++
+            failStreak = 0
+            advance()
+        } else {
+            completeNow("tidak berjalan / sudah berhenti (tombol nonaktif)")
+        }
     }
 
     private fun confirm(rts: List<AccessibilityNodeInfo>, now: Long) {
@@ -648,6 +715,152 @@ class AutoService : AccessibilityService() {
             }
         }
         return false
+    }
+
+    // ---------- tahap Recent: buang kartu aplikasi yang dihentikan ----------
+
+    private fun beginRecents() {
+        stage = 1
+        cur = null
+        removeOverlay() // supaya gestur tidak tertahan layar progres
+        recAt = SystemClock.uptimeMillis()
+        recGestureAt = 0L
+        recEmpty = 0
+        recTries.clear()
+        rep.append("\nRECENT: mulai (").append(recLabels.size).append(" nama target)\n")
+        Toast.makeText(this, "Membersihkan layar Recent...", Toast.LENGTH_SHORT).show()
+        performGlobalAction(GLOBAL_ACTION_RECENTS)
+    }
+
+    private fun endRecents() {
+        stage = 0
+        rep.append("RECENT: dibuang ").append(recDismissed).append(" kartu\n")
+        finalFinish()
+    }
+
+    private fun recentsRoots(): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        try {
+            for (w in windows) {
+                if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                    w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                ) continue
+                val r = w.root ?: continue
+                if (r.packageName?.toString() == packageName) continue
+                out.add(r)
+            }
+        } catch (e: Exception) {
+        }
+        if (out.isEmpty()) {
+            val r = rootInActiveWindow
+            if (r != null && r.packageName?.toString() != packageName) out.add(r)
+        }
+        return out
+    }
+
+    private fun stepRecents(now: Long) {
+        if (now - recAt > 25000L) {
+            rep.append("RECENT: batas waktu\n")
+            endRecents()
+            return
+        }
+        if (now - recAt < 1500L) return // tunggu layar Recent terbuka
+        if (now - recGestureAt < 800L) return // tunggu animasi kartu
+        val rts = recentsRoots()
+        if (rts.isEmpty()) {
+            if (now - recAt > 5000L) {
+                rep.append("RECENT: jendela tidak terbaca\n")
+                endRecents()
+            }
+            return
+        }
+        val hit = findRecentCard(rts)
+        if (hit == null) {
+            recEmpty++
+            if (recEmpty >= 3) {
+                if (recDismissed == 0) dumpRecents(rts)
+                endRecents()
+            }
+            return
+        }
+        recEmpty = 0
+        if (dismissCard(hit.first, hit.second)) recDismissed++
+        recGestureAt = now
+    }
+
+    /** Cari kartu aplikasi target berdasarkan nama persis di layar Recent. */
+    private fun findRecentCard(rts: List<AccessibilityNodeInfo>): Pair<AccessibilityNodeInfo, String>? {
+        for (label in recLabels) {
+            if ((recTries[label] ?: 0) >= 3) continue
+            for (r in rts) {
+                val nodes = r.findAccessibilityNodeInfosByText(label) ?: continue
+                for (n in nodes) {
+                    if (nodeLabel(n).equals(label, ignoreCase = true)) return Pair(n, label)
+                }
+            }
+        }
+        return null
+    }
+
+    /** Perkiraan kotak kartu; bila struktur tidak jelas, pakai posisi di bawah judul kartu. */
+    private fun cardBounds(n: AccessibilityNodeInfo): Rect {
+        val dm = resources.displayMetrics
+        val r = Rect()
+        var x: AccessibilityNodeInfo? = n.parent
+        var depth = 0
+        while (x != null && depth < 5) {
+            x.getBoundsInScreen(r)
+            if (r.height() >= 300 && r.width() >= 200 &&
+                r.width() <= dm.widthPixels * 0.8f && r.height() <= dm.heightPixels * 0.85f
+            ) return Rect(r)
+            x = x.parent
+            depth++
+        }
+        n.getBoundsInScreen(r)
+        return Rect(r.left, r.bottom, r.left + 320, r.bottom + 520)
+    }
+
+    private fun swipeUp(cx: Int, cy: Int): Boolean {
+        val h = resources.displayMetrics.heightPixels
+        val path = Path()
+        path.moveTo(cx.toFloat(), cy.toFloat())
+        path.lineTo(cx.toFloat(), maxOf(10, cy - (h * 0.55f).toInt()).toFloat())
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 220L))
+            .build()
+        return dispatchGesture(g, null, null)
+    }
+
+    private fun dismissCard(n: AccessibilityNodeInfo, label: String): Boolean {
+        recTries[label] = (recTries[label] ?: 0) + 1
+        // 1) aksi DISMISS bawaan bila launcher menyediakannya
+        var x: AccessibilityNodeInfo? = n
+        var depth = 0
+        while (x != null && depth < 4) {
+            val can = x.actionList.any { it.id == AccessibilityNodeInfo.ACTION_DISMISS }
+            if (can && x.performAction(AccessibilityNodeInfo.ACTION_DISMISS)) {
+                rep.append("RECENT: ").append(label).append(" -> aksi dismiss\n")
+                return true
+            }
+            x = x.parent
+            depth++
+        }
+        // 2) geser kartu ke atas
+        val b = cardBounds(n)
+        val ok = swipeUp(b.centerX(), b.centerY())
+        rep.append("RECENT: ").append(label).append(" -> geser (")
+            .append(b.centerX()).append(",").append(b.centerY()).append(") ")
+            .append(if (ok) "terkirim" else "gagal").append('\n')
+        return ok
+    }
+
+    private fun dumpRecents(rts: List<AccessibilityNodeInfo>) {
+        if (rep.length > 24000) return
+        rep.append("\n=== RECENT: tidak ada kartu target yang dibuang. Isi layar:\n")
+        for (r in rts) {
+            rep.append("[jendela ").append(r.packageName).append("]\n")
+            dumpTree(r, 0, rep, IntArray(1))
+        }
     }
 
     // ---------- layar progres (overlay aksesibilitas) ----------

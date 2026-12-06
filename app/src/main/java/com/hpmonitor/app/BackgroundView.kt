@@ -11,7 +11,10 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
+import android.text.InputFilter
+import android.text.InputType
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckBox
@@ -45,7 +48,7 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
         guard.addView(
             Ui.text(
                 act,
-                "Menghentikan aplikasi yang tidak ada di daftar izin saat layar mati, dan berulang tiap 10 menit.",
+                "Menghentikan aplikasi yang tidak ada di daftar izin saat layar mati, lalu mengulang sesuai jeda di bawah.",
                 12f, Ui.MUTED
             )
         )
@@ -66,6 +69,40 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
         swOn.isChecked = Prefs.sweepWhileOn(act)
         swOn.setOnCheckedChangeListener { _, on -> Prefs.setSweepWhileOn(act, on) }
         guard.addView(swOn)
+        guard.addView(Ui.space(act, 12))
+
+        val rowInt = LinearLayout(act)
+        rowInt.orientation = LinearLayout.HORIZONTAL
+        rowInt.gravity = Gravity.CENTER_VERTICAL
+        rowInt.addView(Ui.text(act, "Ulangi tiap", 14f))
+        val etMin = EditText(act)
+        etMin.setText(Prefs.intervalMin(act).toString())
+        etMin.inputType = InputType.TYPE_CLASS_NUMBER
+        etMin.filters = arrayOf<InputFilter>(InputFilter.LengthFilter(4))
+        etMin.setTextColor(Ui.TEXT)
+        etMin.textSize = 15f
+        etMin.gravity = Gravity.CENTER
+        etMin.isSingleLine = true
+        etMin.background = Ui.rounded(act, Ui.BG, 10)
+        etMin.setPadding(Ui.dp(act, 8), Ui.dp(act, 8), Ui.dp(act, 8), Ui.dp(act, 8))
+        val minLp = LinearLayout.LayoutParams(Ui.dp(act, 72), ViewGroup.LayoutParams.WRAP_CONTENT)
+        minLp.setMargins(Ui.dp(act, 10), 0, Ui.dp(act, 10), 0)
+        rowInt.addView(etMin, minLp)
+        rowInt.addView(Ui.text(act, "menit", 14f))
+        val applyLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        applyLp.leftMargin = Ui.dp(act, 12)
+        rowInt.addView(Ui.ghostButton(act, "Terapkan") { applyInterval(etMin) }, applyLp)
+        guard.addView(rowInt)
+        guard.addView(Ui.space(act, 6))
+        guard.addView(
+            Ui.text(
+                act,
+                "Isi 1 sampai 1440 menit. Saat HP idle (Doze), Android bisa menunda jadwal; saat layar menyala jadwal lebih tepat.",
+                11f, Ui.MUTED
+            )
+        )
         root.addView(guard)
 
         // --- Hentikan sekarang ---
@@ -79,6 +116,13 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
                 12f, Ui.MUTED
             )
         )
+        now.addView(Ui.space(act, 8))
+        val swRec = Switch(act)
+        swRec.text = "Buang juga dari layar Recent"
+        swRec.setTextColor(Ui.TEXT)
+        swRec.isChecked = Prefs.clearRecents(act)
+        swRec.setOnCheckedChangeListener { _, on -> Prefs.setClearRecents(act, on) }
+        now.addView(swRec)
         now.addView(Ui.space(act, 12))
         now.addView(
             Ui.primaryButton(act, "Hentikan sekarang") { stopNow() },
@@ -111,7 +155,7 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
         now.addView(
             Ui.text(
                 act,
-                "Kartu di layar Recent tetap tampil setelah force stop; itu hanya gambar tugas, bukan proses. " +
+                "Tombol Force stop abu-abu = aplikasi tidak berjalan, atau dilindungi (admin perangkat, layanan foreground); yang dilindungi dilaporkan di status. " +
                     "\"Hidup lagi\" berarti sistem/MIUI menjalankannya ulang (matikan Mulai otomatis di Keamanan > Izin, " +
                     "atau kunci permanen lewat ADB).",
                 11f, Ui.MUTED
@@ -222,11 +266,12 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
             val svc = AutoService.instance
             if (AutoService.isEnabled(act) && svc != null) {
                 val t = Guard.targets(act, true)
-                if (t.isEmpty()) {
+                val labels = if (Prefs.clearRecents(act)) Guard.recentsLabels(act) else emptyList<String>()
+                if (t.isEmpty() && labels.isEmpty()) {
                     tvStatus.text = statusText()
                     toast("Semua aplikasi target sudah berhenti.")
                 } else {
-                    tvStatus.text = "Menghentikan ${t.size} aplikasi..."
+                    tvStatus.text = if (t.isEmpty()) "Membersihkan layar Recent..." else "Menghentikan ${t.size} aplikasi..."
                     AutoService.onFinish = { _, _ ->
                         AutoService.onFinish = null
                         ui.postDelayed({
@@ -235,10 +280,16 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
                             if (alive.isNotEmpty()) {
                                 s += "\nTetap aktif setelah force stop: " + alive.take(6).joinToString(", ")
                             }
+                            val locked = AutoService.lastLocked
+                            if (locked.isNotEmpty()) {
+                                s += "\nTombol Force stop nonaktif tapi mungkin masih jalan: " +
+                                    locked.take(5).joinToString(", ") +
+                                    "\nNonaktifkan admin/layanannya di Setelan, atau kunci lewat ADB."
+                            }
                             tvStatus.text = s
                         }, 1500)
                     }
-                    svc.run(AutoService.Mode.STOP, t)
+                    svc.run(AutoService.Mode.STOP, t, emptyMap(), labels)
                 }
             } else {
                 toast("Mode lunak dijalankan untuk $n aplikasi. Aktifkan Aksesibilitas untuk force stop penuh.")
@@ -254,6 +305,19 @@ class BackgroundView(private val act: Activity) : ScrollView(act), Page {
         } else {
             go()
         }
+    }
+
+    private fun applyInterval(et: EditText) {
+        val v = et.text.toString().trim().toIntOrNull()
+        if (v == null || v < 1) {
+            toast("Masukkan angka menit antara 1 dan 1440.")
+            return
+        }
+        val m = if (v > 1440) 1440 else v
+        Prefs.setIntervalMin(act, m)
+        et.setText(m.toString())
+        if (Prefs.guardOn(act)) GuardService.start(act) // jadwal ulang
+        toast("Penjaga akan berjalan tiap $m menit.")
     }
 
     private fun copyAdb() {

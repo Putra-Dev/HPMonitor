@@ -59,3 +59,17 @@ ke chat agar label tombol di ROM-mu bisa ditambahkan ke `AutoService.kt`.
   Aplikasi yang tetap hidup dilaporkan. Kartu di layar Recent tidak berarti proses masih jalan.
 - Chrome dan Play Store kini ikut dihentikan; jam/kalender, SMS default, dialer, keyboard, launcher,
   dan layanan inti MIUI/Google selalu dilindungi (agar alarm dan pesan tidak hilang).
+
+## Layar Recent dan jeda penjaga
+- Setelah Force stop, kartu aplikasi (di luar daftar izin) ikut dibuang dari layar Recent: pertama lewat aksi
+  DISMISS bawaan, jika tidak ada maka kartu digeser ke atas. Kartu aplikasi dalam daftar izin dan kartu HP Monitor
+  tidak disentuh. Matikan lewat saklar "Buang juga dari layar Recent".
+- Jeda penjaga otomatis bisa diatur 1 sampai 1440 menit (kolom "Ulangi tiap"), lalu ketuk Terapkan.
+- Aplikasi Google (googlequicksearchbox) selalu hidup lagi walau di-force-stop, jadi tidak dihentikan.
+
+## Jika tombol Force stop abu-abu (tidak bisa ditekan)
+- Paling sering artinya aplikasi memang tidak berjalan (MIUI mengabukannya).
+- Bila aplikasi itu admin perangkat atau tampak punya layanan foreground aktif, ia dilaporkan sebagai "terlindungi"
+  dan proses latar belakangnya tetap dimatikan lewat Sweep. Nonaktifkan admin di Setelan > Keamanan > Aplikasi admin
+  perangkat agar Force stop bisa dipakai; layanan foreground dihentikan dari pengaturan aplikasinya.
+- Tombol **Salin ADB** tetap berlaku untuk aplikasi seperti ini (membatasi aktivitas latar belakangnya secara permanen).

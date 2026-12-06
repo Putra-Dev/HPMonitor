@@ -40,4 +40,16 @@ object Prefs {
         for ((k, v) in m) s.add("$k|$v")
         sp(c).edit().putStringSet("cleared", s).apply()
     }
+
+    /** Jeda penjaga otomatis (menit), 1..1440. */
+    fun intervalMin(c: Context): Int = sp(c).getInt("interval_min", 10).coerceIn(1, 1440)
+    fun setIntervalMin(c: Context, v: Int) {
+        sp(c).edit().putInt("interval_min", v.coerceIn(1, 1440)).apply()
+    }
+
+    /** Buang juga kartu aplikasi dari layar Recent setelah force stop. */
+    fun clearRecents(c: Context): Boolean = sp(c).getBoolean("clear_recents", true)
+    fun setClearRecents(c: Context, v: Boolean) {
+        sp(c).edit().putBoolean("clear_recents", v).apply()
+    }
 }
