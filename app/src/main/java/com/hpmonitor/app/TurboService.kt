@@ -66,12 +66,16 @@ class TurboService : Service() {
     private var memBefore = 0L
     private var ramNote = ""
     private var lastTemp = 0f
+    private var statLine = ""
 
     private val tick = object : Runnable {
         override fun run() {
             ticks++
             updateHud()
-            if (ticks % 3 == 0) watch()
+            if (ticks % 3 == 0) {
+                watch()
+                nm.notify(2, notif())
+            }
             handler.postDelayed(this, 1000)
         }
     }
@@ -146,7 +150,7 @@ class TurboService : Service() {
             }.start()
         }
         if (Prefs.flag(this, "t_dnd", false)) enableDnd()
-        if (Prefs.flag(this, "t_hud", true)) showHud()
+        if (Prefs.flag(this, "t_hud", false)) showHud()
         if (Prefs.flag(this, "t_wifi", true)) lockWifi()
         nm.notify(2, notif())
         handler.postDelayed(tick, 1000)
@@ -172,15 +176,14 @@ class TurboService : Service() {
         val stopAct = Notification.Action.Builder(
             Icon.createWithResource(this, R.drawable.ic_stat), "Berhenti", stopPi
         ).build()
-        val text = if (game.isEmpty()) {
-            "Menyiapkan..."
-        } else {
-            gameLabel + (if (ramNote.isNotEmpty()) "  •  $ramNote" else "")
-        }
+        val title = if (game.isEmpty()) "Turbo" else "Turbo  •  $gameLabel"
+        val line = if (statLine.isNotEmpty()) statLine else "Menyiapkan..."
+        val big = line + (if (ramNote.isNotEmpty()) "\n⚡ $ramNote" else "")
         return Notification.Builder(this, CH)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("Turbo aktif")
-            .setContentText(text)
+            .setContentTitle(title)
+            .setContentText(line)
+            .setStyle(Notification.BigTextStyle().bigText(big))
             .setContentIntent(openPi)
             .addAction(stopAct)
             .setOngoing(true)
@@ -221,8 +224,12 @@ class TurboService : Service() {
     private fun updateHud() {
         val s = stats.read()
         lastTemp = s.batTemp
-        val h = hud ?: return
         val mhz = (s.cpuFreqs.maxOrNull() ?: -1L) / 1000L
+        statLine = String.format(
+            Locale.US, "🌡%.1f°  CPU %d MHz  RAM %s",
+            s.batTemp, mhz, Fmt.bytes(s.ramTotal - s.ramUsed)
+        )
+        val h = hud ?: return
         h.text = String.format(
             Locale.US, "%.1f°C  CPU %d MHz\nRAM bebas %s  Bat %d%%",
             s.batTemp, mhz, Fmt.bytes(s.ramTotal - s.ramUsed), s.batLevel

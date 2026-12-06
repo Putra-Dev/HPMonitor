@@ -793,7 +793,7 @@ class AutoService : AccessibilityService() {
                         (Prefs.flag(this, "recent_all", false) || Prefs.whitelist(this).isEmpty())
                     ) {
                         recClearTried = true
-                        val ok = clickClearAll(rts)
+                        val ok = clickClearAll(rts, Prefs.flag(this, "recent_all", false))
                         rep.append("RECENT: tombol hapus semua ")
                             .append(if (ok) "ditekan" else "tidak ditemukan").append('\n')
                         if (ok) {
@@ -845,36 +845,59 @@ class AutoService : AccessibilityService() {
         return Rect(r.left, r.bottom, r.left + 320, r.bottom + 520)
     }
 
-    private fun swipeUp(cx: Int, cy: Int): Boolean {
-        val h = resources.displayMetrics.heightPixels
+    /** Geser kartu: 0 = kanan, 1 = kiri, 2 = atas. */
+    private fun swipeCard(b: Rect, dir: Int): Boolean {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels
+        val h = dm.heightPixels
         val path = Path()
-        path.moveTo(cx.toFloat(), cy.toFloat())
-        path.lineTo(cx.toFloat(), maxOf(10, cy - (h * 0.55f).toInt()).toFloat())
+        when (dir) {
+            0 -> {
+                path.moveTo((b.left + b.width() / 4).toFloat(), b.centerY().toFloat())
+                path.lineTo((w - 4).toFloat(), b.centerY().toFloat())
+            }
+            1 -> {
+                path.moveTo((b.right - b.width() / 4).toFloat(), b.centerY().toFloat())
+                path.lineTo(4f, b.centerY().toFloat())
+            }
+            else -> {
+                path.moveTo(b.centerX().toFloat(), b.centerY().toFloat())
+                path.lineTo(
+                    b.centerX().toFloat(),
+                    maxOf(10, b.centerY() - (h * 0.55f).toInt()).toFloat()
+                )
+            }
+        }
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 220L))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 140L))
             .build()
         return dispatchGesture(g, null, null)
     }
 
     private fun dismissCard(n: AccessibilityNodeInfo, label: String): Boolean {
-        recTries[label] = (recTries[label] ?: 0) + 1
-        // 1) aksi DISMISS bawaan bila launcher menyediakannya
-        var x: AccessibilityNodeInfo? = n
-        var depth = 0
-        while (x != null && depth < 4) {
-            val can = x.actionList.any { it.id == AccessibilityNodeInfo.ACTION_DISMISS }
-            if (can && x.performAction(AccessibilityNodeInfo.ACTION_DISMISS)) {
-                rep.append("RECENT: ").append(label).append(" -> aksi dismiss\n")
-                return true
+        val attempt = (recTries[label] ?: 0) + 1
+        recTries[label] = attempt
+        if (attempt == 1) {
+            // 1) aksi DISMISS bawaan bila launcher menyediakannya
+            var x: AccessibilityNodeInfo? = n
+            var depth = 0
+            while (x != null && depth < 4) {
+                val can = x.actionList.any { it.id == AccessibilityNodeInfo.ACTION_DISMISS }
+                if (can && x.performAction(AccessibilityNodeInfo.ACTION_DISMISS)) {
+                    rep.append("RECENT: ").append(label).append(" -> aksi dismiss\n")
+                    return true
+                }
+                x = x.parent
+                depth++
             }
-            x = x.parent
-            depth++
         }
-        // 2) geser kartu ke atas
+        // 2) geser kartu ke samping: percobaan 1 ke kanan, 2 ke kiri, 3 ke atas
+        val dir = (attempt - 1) % 3
         val b = cardBounds(n)
-        val ok = swipeUp(b.centerX(), b.centerY())
-        rep.append("RECENT: ").append(label).append(" -> geser (")
-            .append(b.centerX()).append(",").append(b.centerY()).append(") ")
+        val ok = swipeCard(b, dir)
+        rep.append("RECENT: ").append(label).append(" -> geser ")
+            .append(arrayOf("kanan", "kiri", "atas")[dir])
+            .append(" dari (").append(b.centerX()).append(",").append(b.centerY()).append(") ")
             .append(if (ok) "terkirim" else "gagal").append('\n')
         return ok
     }
@@ -892,13 +915,21 @@ class AutoService : AccessibilityService() {
         return null
     }
 
-    private fun clickClearAll(rts: List<AccessibilityNodeInfo>): Boolean {
+    private fun clickClearAll(rts: List<AccessibilityNodeInfo>, blind: Boolean): Boolean {
         for (r in rts) {
             val found = findClear(r, 0, IntArray(1)) ?: continue
             val t = clickable(found) ?: found
             if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
         }
-        return false
+        if (!blind) return false
+        // Terakhir: ketuk posisi tombol X di layar Recent MIUI (tengah, di atas bilah navigasi)
+        val dm = resources.displayMetrics
+        val p = Path()
+        p.moveTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.858f)
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0L, 60L))
+            .build()
+        return dispatchGesture(g, null, null)
     }
 
     private fun dumpRecents(rts: List<AccessibilityNodeInfo>) {

@@ -95,16 +95,26 @@ class GuardService : Service() {
         val s = stats.read()
         val pct = if (s.ramTotal > 0) (s.ramUsed * 100 / s.ramTotal).toInt() else 0
         val temp = String.format(Locale.US, "%.1f", s.batTemp)
-        val guard = if (Prefs.guardOn(this)) "Penjaga ${Prefs.whitelist(this).size} diizinkan" else "Penjaga mati"
-        val th = if (Prefs.flag(this, "thermal_on", false)) "Suhu dijaga" else "Suhu tidak dijaga"
-        val text = "RAM $pct%  •  Baterai ${s.batLevel}% $temp°C  •  $guard  •  $th"
+        val g = Prefs.guardOn(this)
+        val th = Prefs.flag(this, "thermal_on", false)
+
+        // Judul singkat; ikon menunjukkan fitur yang aktif (🔒 penjaga, 🌡 jaga suhu)
+        val title = "HP Monitor" + (if (g) "  🔒" else "") + (if (th) "  🌡" else "")
+        val line = "RAM $pct%  •  🔋${s.batLevel}%  •  $temp°"
+        val big = "RAM terpakai $pct%\n" +
+            "🔋 Baterai ${s.batLevel}%  •  $temp°C\n" +
+            (if (g) "🔒 Penjaga aktif  •  ${Prefs.whitelist(this).size} diizinkan  •  tiap ${Prefs.intervalMin(this)} mnt"
+            else "🔓 Penjaga mati") + "\n" +
+            (if (th) "🌡 Jaga suhu aktif  •  batas ${Thermal.limit(this)}°C" else "🌡 Jaga suhu mati")
+
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("HP Monitor aktif")
-            .setContentText(text)
+            .setContentTitle(title)
+            .setContentText(line)
+            .setStyle(Notification.BigTextStyle().bigText(big))
             .setContentIntent(open)
             .setOngoing(true)
             .build()

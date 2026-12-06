@@ -26,6 +26,7 @@ class TurboView(private val act: Activity) : ScrollView(act), Page {
     private val ui = Handler(Looper.getMainLooper())
     private val stats = SystemStats(act)
     private var running = false
+    private var hudSwitch: Switch? = null
 
     private val tvTemp = Ui.text(act, "-", 30f, Ui.TEXT, true)
     private val tvTempSub = Ui.text(act, "", 12f, Ui.MUTED)
@@ -43,8 +44,8 @@ class TurboView(private val act: Activity) : ScrollView(act), Page {
         turbo.addView(
             Ui.text(
                 act,
-                "Pilih game lalu ketuk Main: RAM dibersihkan, notifikasi dibungkam, monitor suhu/CPU melayang, " +
-                    "Wi-Fi tanpa hemat daya. Turbo berakhir otomatis saat kamu keluar dari game.",
+                "Pilih game lalu ketuk Main: RAM dibersihkan, notifikasi dibungkam, Wi-Fi tanpa hemat daya. " +
+                    "Suhu, CPU, dan RAM tampil di notifikasi. Turbo berakhir otomatis saat kamu keluar dari game.",
                 12f, Ui.MUTED
             )
         )
@@ -55,11 +56,11 @@ class TurboView(private val act: Activity) : ScrollView(act), Page {
                 if (on) askDndPermission()
             }
         )
-        turbo.addView(
-            option("Monitor melayang (suhu, CPU, RAM)", "t_hud", true) { on ->
-                if (on) askOverlayPermission()
-            }
-        )
+        val swHud = option("Monitor melayang (berisiko di game online)", "t_hud", false) { on ->
+            if (on) confirmHud()
+        }
+        hudSwitch = swHud
+        turbo.addView(swHud)
         turbo.addView(option("Wi-Fi performa tinggi", "t_wifi", true, null))
         turbo.addView(Ui.space(act, 8))
         turbo.addView(tvTurbo)
@@ -191,6 +192,22 @@ class TurboView(private val act: Activity) : ScrollView(act), Page {
         }
     }
 
+    /** Overlay dan Aksesibilitas bisa dianggap alat curang oleh anti-cheat sebagian game online. */
+    private fun confirmHud() {
+        AlertDialog.Builder(act)
+            .setTitle("Risiko terdeteksi cheat")
+            .setMessage(
+                "Jendela mengambang (overlay), dan juga layanan Aksesibilitas yang aktif, bisa dianggap alat curang " +
+                    "oleh anti-cheat di sebagian game online. Akibatnya bisa berupa peringatan atau akun dibanned. " +
+                    "Tidak ada jaminan aman, dan saya tidak tahu kebijakan tiap game.\n\n" +
+                    "Suhu, CPU, dan RAM sudah tampil di notifikasi tanpa overlay, jadi itu lebih aman. Tetap aktifkan?"
+            )
+            .setPositiveButton("Tetap aktifkan") { _, _ -> askOverlayPermission() }
+            .setNegativeButton("Batal") { _, _ -> hudSwitch?.isChecked = false }
+            .setOnCancelListener { hudSwitch?.isChecked = false }
+            .show()
+    }
+
     private fun askOverlayPermission() {
         if (!Settings.canDrawOverlays(act)) {
             toast("Izinkan 'Tampil di atas aplikasi lain' untuk HP Monitor.")
@@ -266,7 +283,7 @@ class TurboView(private val act: Activity) : ScrollView(act), Page {
             toast("Game tidak bisa dibuka.")
             return
         }
-        if (Prefs.flag(act, "t_hud", true) && !Settings.canDrawOverlays(act)) {
+        if (Prefs.flag(act, "t_hud", false) && !Settings.canDrawOverlays(act)) {
             toast("Monitor melayang dilewati: izin 'Tampil di atas aplikasi lain' belum aktif.")
         }
         TurboService.start(act, pkg)

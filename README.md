@@ -87,3 +87,9 @@ ke chat agar label tombol di ROM-mu bisa ditambahkan ke `AutoService.kt`.
 - **Recent tanpa Aksesibilitas**: aplikasi biasa tidak bisa menghapus kartu Recent aplikasi lain (hanya aplikasi sistem
   seperti Keamanan MIUI yang bisa). Pakai tombol **Percepat MIUI** (membuka Keamanan MIUI). Cara otomatis di sini tetap
   memakai Aksesibilitas, dengan cadangan tombol X MIUI.
+
+## Catatan: deteksi cheat pada game
+Jendela mengambang (overlay) dan layanan Aksesibilitas yang aktif bisa dianggap alat curang oleh anti-cheat sebagian game
+online (risiko peringatan atau banned; tidak ada jaminan aman). Karena itu monitor melayang mati secara bawaan dan statistik
+(suhu, CPU, RAM) ditampilkan di notifikasi Turbo. Untuk game kompetitif, pertimbangkan juga mematikan layanan Aksesibilitas
+HP Monitor selama bermain (Turbo sendiri tidak membutuhkannya).
